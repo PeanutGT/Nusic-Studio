@@ -2,11 +2,12 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { t } from "./i18n";
 import AiEdit from "./AiEdit";
+import AutomationLane, { cutPoints } from "./Automation";
 import Issues from "./Issues";
 import MasterPanel, { useMaster } from "./Master";
 import { fmtTime, opText } from "./editText";
 import ToneEditor from "./Tone";
-import { errorText, type EditOp, type EditView, type EqSettings, type LoudnessPreset, type MasterSel, type Take, type TonePreset } from "./types";
+import { errorText, type AutoPoint, type EditOp, type EditView, type EqSettings, type LoudnessPreset, type MasterSel, type Take, type TonePreset } from "./types";
 
 const GAIN_MIN = -60;
 const GAIN_MAX = 24;
@@ -26,17 +27,40 @@ const eqOf = (ops: EditOp[]): EqSettings | null => {
   return null;
 };
 
-/** Add edits to the list; an EQ replaces the one already there (or is removed when null). */
+/** The edit list's volume automation (E5); the editor keeps at most one, always last. */
+const volumeOf = (ops: EditOp[]): AutoPoint[] | null => {
+  const o = ops.find((x) => x.op === "volume");
+  return o && o.op === "volume" ? o.points : null;
+};
+
+/**
+ * Add edits to the list. An EQ replaces the one already there (or is removed when null).
+ * The volume automation stays the last op, so its times are those of the waveform on screen:
+ * other edits go in before it, and a cut moves its points along.
+ */
 export function addOps(ops: EditOp[], add: EditOp[]): EditOp[] {
   let out = [...ops];
   for (const o of add) {
+    const vi = out.findIndex((x) => x.op === "volume");
+    if (o.op === "volume") {
+      out = out.filter((x) => x.op !== "volume");
+      if (o.points.length) out.push(o);
+      continue;
+    }
     if (o.op !== "eq") {
-      out.push(o);
+      if (vi < 0) out.push(o);
+      else {
+        const v = out[vi] as Extract<EditOp, { op: "volume" }>;
+        const points = o.op === "delete" ? cutPoints(v.points, o.start, o.end) : v.points;
+        out = [...out.slice(0, vi), o, ...out.slice(vi + 1)];
+        if (points.length) out.push({ op: "volume", points });
+      }
       continue;
     }
     const i = out.findIndex((x) => x.op === "eq");
-    if (i < 0) out.push(o);
-    else out = out.map((x, n) => (n === i ? o : x)).filter((x, n) => n === i || x.op !== "eq");
+    if (i >= 0) out = out.map((x, n) => (n === i ? o : x)).filter((x, n) => n === i || x.op !== "eq");
+    else if (vi < 0) out.push(o);
+    else out.splice(vi, 0, o);
   }
   return out;
 }
@@ -160,6 +184,8 @@ export default function Editor({
 
   const ops = hist.stack[hist.at];
   const eq = eqOf(ops);
+  const vol = volumeOf(ops);
+  const [autoEdit, setAutoEdit] = useState(false);
   const [toneOpen, setToneOpen] = useState(false);
   // open the tone panel when an EQ shows up (a preset, a suggested fix, a saved edit list)
   useEffect(() => {
@@ -398,6 +424,7 @@ export default function Editor({
         </div>
       )}
 
+      <div className="wave-wrap">
       <canvas
         ref={canvas}
         className="wave"
@@ -410,6 +437,16 @@ export default function Editor({
         onPointerCancel={() => (drag.current = null)}
         onDoubleClick={() => setSel(null)}
       />
+      {!onMasterSide && view && (autoEdit || vol) && (
+        <AutomationLane
+          points={vol ?? []}
+          length={view.duration}
+          editable={autoEdit && ready}
+          label={t.automation.lane}
+          onCommit={(points) => commit(addOps(ops, [{ op: "volume", points }]))}
+        />
+      )}
+      </div>
       {src && (
         <audio
           ref={audio}
@@ -458,10 +495,10 @@ export default function Editor({
       )}
 
       <div className="row tools">
-        <button disabled={!hasSel} onClick={() => sel && (commit([...ops, { op: "delete", start: sel[0], end: sel[1] }]), setSel(null))}>
+        <button disabled={!hasSel} onClick={() => sel && (commit(addOps(ops, [{ op: "delete", start: sel[0], end: sel[1] }])), setSel(null))}>
           {t.deleteSel}
         </button>
-        <button disabled={!hasSel} onClick={() => sel && commit([...ops, { op: "silence", start: sel[0], end: sel[1] }])}>
+        <button disabled={!hasSel} onClick={() => sel && commit(addOps(ops, [{ op: "silence", start: sel[0], end: sel[1] }]))}>
           {t.silenceSel}
         </button>
         <span className="field">
@@ -470,7 +507,7 @@ export default function Editor({
           {t.dbUnit}
           <button
             disabled={!hasSel || !okGain(selGain)}
-            onClick={() => sel && commit([...ops, { op: "gain", db: selGain, start: sel[0], end: sel[1] }])}
+            onClick={() => sel && commit(addOps(ops, [{ op: "gain", db: selGain, start: sel[0], end: sel[1] }]))}
           >
             {t.apply}
           </button>
@@ -481,7 +518,7 @@ export default function Editor({
           <label htmlFor="ed-fi">{t.fadeIn}</label>
           <input id="ed-fi" type="number" step="0.5" min="0" value={fadeIn} onChange={(e) => setFadeIn(e.target.value)} />
           {t.secUnit}
-          <button disabled={!ready || !okFade(fi)} onClick={() => commit([...ops, { op: "fade_in", secs: fi }])}>
+          <button disabled={!ready || !okFade(fi)} onClick={() => commit(addOps(ops, [{ op: "fade_in", secs: fi }]))}>
             {t.apply}
           </button>
         </span>
@@ -489,7 +526,7 @@ export default function Editor({
           <label htmlFor="ed-fo">{t.fadeOut}</label>
           <input id="ed-fo" type="number" step="0.5" min="0" value={fadeOut} onChange={(e) => setFadeOut(e.target.value)} />
           {t.secUnit}
-          <button disabled={!ready || !okFade(fo)} onClick={() => commit([...ops, { op: "fade_out", secs: fo }])}>
+          <button disabled={!ready || !okFade(fo)} onClick={() => commit(addOps(ops, [{ op: "fade_out", secs: fo }]))}>
             {t.apply}
           </button>
         </span>
@@ -499,12 +536,31 @@ export default function Editor({
           {t.dbUnit}
           <button
             disabled={!ready || !okGain(allGain)}
-            onClick={() => commit([...ops, { op: "gain", db: allGain, start: null, end: null }])}
+            onClick={() => commit(addOps(ops, [{ op: "gain", db: allGain, start: null, end: null }]))}
           >
             {t.apply}
           </button>
         </span>
       </div>
+
+      <div className="row tools">
+        <span className="field">
+          <span>{t.automation.title}</span>
+          <button
+            className={autoEdit ? "primary" : ""}
+            aria-pressed={autoEdit}
+            disabled={!view || onMasterSide}
+            onClick={() => (setAutoEdit(!autoEdit), setSel(null))}
+          >
+            {autoEdit ? t.automation.done : t.automation.edit}
+          </button>
+          <button disabled={!ready || !vol} onClick={() => commit(addOps(ops, [{ op: "volume", points: [] }]))}>
+            {t.automation.clear}
+          </button>
+          {vol && <span className="muted small-text">{t.automation.points(vol.length)}</span>}
+        </span>
+      </div>
+      {autoEdit && <p className="muted small-text">{t.automation.hint}</p>}
 
       <div className="row">
         <button onClick={undo} disabled={!view || hist.at === 0}>
@@ -560,7 +616,7 @@ export default function Editor({
         err={mastered.err}
         listen={listen}
         onListen={(l) => {
-          if (l === "master") setSel(null);
+          if (l === "master") (setSel(null), setAutoEdit(false));
           setListen(l);
         }}
         onFix={(fix) => (setSel(null), commit(addOps(ops, fix)))}
