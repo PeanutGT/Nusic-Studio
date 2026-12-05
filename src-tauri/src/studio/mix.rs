@@ -15,6 +15,7 @@ use super::json::{read_json, write_json};
 use super::pipeline::slugify;
 use super::post::analyze;
 use super::post::audio::{self, Audio, Tags};
+use super::post::automation::{self, Point};
 use super::post::eq::{self, EqSettings};
 use super::post::ops::{self, MasterStats};
 use serde::{Deserialize, Serialize};
@@ -65,6 +66,9 @@ pub struct Track {
     /// Tone of the whole track, before its gain and balance (E4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eq: Option<EqSettings>,
+    /// Volume automation on the mix timeline, after the EQ and before gain and balance (E5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automation: Vec<Point>,
     #[serde(default)]
     pub clips: Vec<Clip>,
 }
@@ -107,6 +111,9 @@ pub fn validate(m: &Mix) -> Result<(), String> {
         }
         if let Some(e) = &t.eq {
             e.validate().map_err(|e| format!("track {n}: {e}"))?;
+        }
+        if !t.automation.is_empty() {
+            automation::validate(&t.automation).map_err(|e| format!("track {n}: {e}"))?;
         }
         if t.clips.len() > MAX_CLIPS_PER_TRACK {
             return Err(format!("track {n}: too many clips ({}, at most {MAX_CLIPS_PER_TRACK})", t.clips.len()));
@@ -248,14 +255,18 @@ pub fn mix_len(m: &Mix, srcs: &Sources, sr: u32) -> usize {
 pub fn add_track(out: &mut [[f32; 2]], t: &Track, srcs: &Sources, sr: u32) {
     let (bl, br) = balance(t.pan);
     let tg = db(t.gain_db);
-    let Some(e) = t.eq.as_ref().filter(|e| e.is_active()) else {
+    let eq = t.eq.as_ref().filter(|e| e.is_active());
+    if eq.is_none() && automation::is_flat(&t.automation) {
         add_clips(out, t, srcs, sr, (tg * bl, tg * br));
         return;
-    };
-    // The EQ runs over the whole track (its filters carry over clip edges), then gain and balance.
+    }
+    // EQ and automation run over the whole track (filters carry over clip edges), then gain and balance.
     let mut track = vec![[0.0f32; 2]; out.len()];
     add_clips(&mut track, t, srcs, sr, (1.0, 1.0));
-    eq::apply_frames(&mut track, sr, e);
+    if let Some(e) = eq {
+        eq::apply_frames(&mut track, sr, e);
+    }
+    automation::apply(&mut track, sr, &t.automation, 0.0);
     let (gl, gr) = (tg * bl, tg * br);
     for (o, s) in out.iter_mut().zip(&track) {
         o[0] += s[0] * gl;
@@ -654,7 +665,7 @@ mod tests {
     }
 
     fn track(clips: Vec<Clip>) -> Track {
-        Track { name: String::new(), gain_db: 0.0, pan: 0.0, mute: false, solo: false, eq: None, clips }
+        Track { name: String::new(), gain_db: 0.0, pan: 0.0, mute: false, solo: false, eq: None, automation: vec![], clips }
     }
 
     fn mix(tracks: Vec<Track>) -> Mix {
@@ -717,6 +728,22 @@ mod tests {
         assert!(validate(&m).is_err());
         let saved = serde_json::to_value(mix(vec![track(vec![])])).unwrap();
         assert!(saved["tracks"][0].get("eq").is_none(), "mixes without EQ keep their E3 shape");
+    }
+
+    #[test]
+    fn track_automation_runs_on_the_mix_timeline_and_is_checked() {
+        let s = srcs(&[("a", dc(2.0, 0.5)), ("b", dc(4.0, 0.25))]);
+        // track 1's clip starts at 2 s; its automation drops to silence at 3 s on the mix timeline
+        let mut m = mix(vec![track(vec![clip("a", 2.0)]), track(vec![clip("b", 0.0)])]);
+        m.tracks[0].automation = vec![Point { t: 2.0, db: 0.0 }, Point { t: 3.0, db: -60.0 }];
+        let out = render_sum(&m, &s).unwrap();
+        assert_eq!(out.frames[2000][0], 0.5 + 0.25);
+        assert!((out.frames[3500][0] - 0.25).abs() < 1e-3, "{:?}", out.frames[3500]);
+        assert_eq!(out.frames[500][0], 0.25, "track 2 has no automation");
+        m.tracks[0].automation = vec![Point { t: 1.0, db: 0.0 }, Point { t: 0.5, db: 0.0 }];
+        assert!(validate(&m).is_err());
+        let saved = serde_json::to_value(mix(vec![track(vec![])])).unwrap();
+        assert!(saved["tracks"][0].get("automation").is_none(), "mixes without automation keep their shape");
     }
 
     #[test]

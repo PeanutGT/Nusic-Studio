@@ -27,5 +27,7 @@ export function opText(o: EditOp): string {
         : s.gainAll(signed(o.db));
     case "eq":
       return s.eq(eqSummary(o));
+    case "volume":
+      return s.volume(o.points.length);
   }
 }

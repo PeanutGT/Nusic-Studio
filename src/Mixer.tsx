@@ -1,6 +1,7 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { fmtTime } from "./editText";
+import AutomationLane from "./Automation";
 import { eqSummary, isActive } from "./eq";
 import Versions from "./Versions";
 import { t } from "./i18n";
@@ -173,6 +174,8 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
   const [exportNote, setExportNote] = useState("");
   const audio = useRef<HTMLAudioElement>(null);
   const lanes = useRef<HTMLDivElement>(null);
+  /** The track whose volume automation is being drawn (E5). */
+  const [autoTrack, setAutoTrack] = useState<number | null>(null);
   const req = useRef(0);
   const at = useRef(0);
   const resume = useRef<{ play: boolean } | null>(null);
@@ -700,6 +703,18 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
                       >
                         EQ
                       </button>
+                      <button
+                        className={`ms${autoTrack === ti || tr.automation?.length ? " on" : ""}`}
+                        aria-pressed={autoTrack === ti}
+                        title={tr.automation?.length ? `${t.automation.trackOn}（${t.automation.points(tr.automation.length)}）` : t.automation.title}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelTrack(ti);
+                          setAutoTrack(autoTrack === ti ? null : ti);
+                        }}
+                      >
+                        A
+                      </button>
                     </div>
                     <Slider
                       label={t.mix.volume}
@@ -729,6 +744,7 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
                         change((m) => ({ ...m, tracks: m.tracks.filter((_, i) => i !== ti) }));
                         setSelClip(null);
                         setSelTrack(0);
+                        setAutoTrack(null);
                       }}
                     >
                       {t.mix.removeTrack}
@@ -772,6 +788,15 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
                         </div>
                       );
                     })}
+                    {(autoTrack === ti || !!tr.automation?.length) && (
+                      <AutomationLane
+                        points={tr.automation ?? []}
+                        length={laneW / pps}
+                        editable={autoTrack === ti}
+                        label={t.automation.laneOf(tr.name)}
+                        onCommit={(points) => track(ti, (x) => void (x.automation = points.length ? points : undefined))}
+                      />
+                    )}
                     <span className="playhead" style={{ left: pos * pps }} />
                   </div>
                 </div>
@@ -783,6 +808,11 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
               </button>
               <span className="muted small-text">{t.mix.maxTracks(MAX_TRACKS)}</span>
             </div>
+            {autoTrack != null && mix.tracks[autoTrack] && (
+              <p className="muted small-text">
+                {t.automation.laneOf(mix.tracks[autoTrack].name)}：{t.automation.hint} {t.automation.trackHint}
+              </p>
+            )}
 
             <div className="mix-clip">
               <h4>{t.mix.clipPanel}</h4>

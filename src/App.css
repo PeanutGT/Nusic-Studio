@@ -1271,6 +1271,72 @@ button.ms.on {
   margin: 6px 0 0;
 }
 
+/* Volume automation (E5) */
+.wave-wrap {
+  position: relative;
+}
+.wave-wrap > .auto-lane {
+  top: 4px;
+  height: 112px;
+}
+.auto-lane {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  pointer-events: none;
+}
+.auto-lane.edit {
+  pointer-events: auto;
+  cursor: crosshair;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  border-radius: 6px;
+}
+.auto-lane svg {
+  display: block;
+  overflow: visible;
+}
+.auto-lane path {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  opacity: 0.55;
+}
+.auto-lane.edit path {
+  opacity: 1;
+  stroke-width: 2;
+}
+.auto-lane .unity {
+  stroke: var(--fg);
+  stroke-dasharray: 3 4;
+  opacity: 0.25;
+}
+.auto-lane circle {
+  fill: var(--bg);
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.auto-lane circle.on {
+  fill: var(--accent);
+}
+.auto-tip {
+  position: absolute;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--fg);
+  color: var(--bg);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.auto-empty {
+  position: absolute;
+  left: 8px;
+  bottom: 4px;
+  pointer-events: none;
+}
+.lane > .auto-lane {
+  z-index: 3;
 /* Saved versions (E5) */
 .mix-versions {
   margin: 0 0 12px;
