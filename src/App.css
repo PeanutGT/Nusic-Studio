@@ -770,3 +770,107 @@ tr.current td {
   padding-top: 12px;
   border-top: 1px solid color-mix(in srgb, var(--fg) 12%, transparent);
 }
+
+/* ---------- first-run wizard ---------- */
+.setup {
+  max-width: 720px;
+  padding-bottom: 40px;
+}
+.setup label {
+  display: block;
+  margin-bottom: 10px;
+}
+.setup .pick {
+  display: flex;
+  gap: 8px;
+}
+.setup .pick input {
+  flex: 1;
+}
+.modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.mode {
+  display: flex !important;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--fg) 14%, transparent);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.mode.on {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+.mode input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.facts {
+  margin: -4px 0 12px;
+  padding-left: 18px;
+}
+.setup-steps {
+  list-style: none;
+  padding: 12px 16px;
+}
+.gpu-card p {
+  margin: 0;
+}
+.gpu-card p + p {
+  margin-top: 6px;
+}
+.setup-steps .step {
+  display: grid;
+  grid-template-columns: 1.4em 1fr;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
+}
+.setup-steps .step:last-child {
+  border-bottom: 0;
+}
+.setup-steps .step .mark {
+  font-weight: 700;
+  color: var(--muted);
+}
+.setup-steps .step.done .mark {
+  color: #2e8b57;
+}
+.setup-steps .step.running .mark {
+  color: var(--accent);
+}
+.setup-steps .step.failed .mark {
+  color: #c0392b;
+}
+.setup-steps .step.pending,
+.setup-steps .step.skipped {
+  color: var(--muted);
+}
+.setup-steps .step .bar {
+  margin: 6px 0 2px;
+}
+.setup-steps .step .detail {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.75rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.setup-log {
+  max-height: 260px;
+  overflow: auto;
+  padding: 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+}
+.setup select {
+  margin-left: 8px;
+}

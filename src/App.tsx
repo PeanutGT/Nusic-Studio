@@ -6,6 +6,7 @@ import Create from "./Create";
 import Library from "./Library";
 import QueueDock from "./QueueDock";
 import Settings from "./Settings";
+import Setup, { type SetupCheck, type SetupView } from "./Setup";
 import { errorText, type Overview, type QueueView, type Take } from "./types";
 import "./App.css";
 
@@ -20,6 +21,7 @@ type EngineStatus = {
 type GpuInfo = { name: string; total_gb: number; used_gb: number };
 type View = "create" | "library" | "settings";
 const VIEWS: View[] = ["create", "library", "settings"];
+const SKIP_KEY = "nusic.setupSkipped";
 
 export default function App() {
   const [view, setView] = useState<View>("create");
@@ -32,6 +34,8 @@ export default function App() {
   const [takes, setTakes] = useState<Take[]>([]);
   const [focusTake, setFocusTake] = useState<{ id: string } | null>(null);
   const [actionError, setActionError] = useState("");
+  // First-run wizard: shown while the engine is not set up, unless the person chose to skip it.
+  const [setup, setSetup] = useState<"checking" | "show" | "hide">("checking");
 
   const loadOverview = useCallback(() => {
     invoke<Overview>("studio_overview").then(
@@ -44,6 +48,13 @@ export default function App() {
   }, []);
   const loadTakes = useCallback(() => {
     invoke<Take[]>("list_takes").then(setTakes, () => {});
+  }, []);
+
+  useEffect(() => {
+    Promise.all([invoke<SetupCheck>("setup_check"), invoke<SetupView>("setup_status")]).then(
+      ([c, v]) => setSetup(v.running || (!c.engine_ready && localStorage.getItem(SKIP_KEY) !== "1") ? "show" : "hide"),
+      () => setSetup("hide"),
+    );
   }, []);
 
   useEffect(() => {
@@ -91,6 +102,23 @@ export default function App() {
     : t.loading;
   const led = !status ? "" : status.state === "busy" || status.state === "starting" ? "busy" : status.state === "crashed" ? "err" : status.state === "idle" ? "on" : "";
   const running = queue.jobs.filter((j) => j.status === "running" || j.status === "queued").length;
+
+  if (setup === "checking") return null;
+  if (setup === "show") {
+    return (
+      <Setup
+        onDone={() => {
+          localStorage.removeItem(SKIP_KEY);
+          setSetup("hide");
+          settingsChanged();
+        }}
+        onSkip={() => {
+          localStorage.setItem(SKIP_KEY, "1");
+          setSetup("hide");
+        }}
+      />
+    );
+  }
 
   return (
     <>
@@ -148,7 +176,7 @@ export default function App() {
         {actionError && <p className="error">{actionError}</p>}
 
         {view === "settings" ? (
-          <Settings overview={overview} onChanged={settingsChanged} />
+          <Settings overview={overview} onChanged={settingsChanged} onOpenSetup={() => setSetup("show")} />
         ) : !overview ? (
           <p className="muted">{t.loading}</p>
         ) : view === "create" ? (
