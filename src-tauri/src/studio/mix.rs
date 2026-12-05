@@ -487,6 +487,17 @@ pub fn mixes_dir(ws: &Path) -> PathBuf {
     ws.join("mixes")
 }
 
+/// Where a mix's saved versions live (E5, see `studio::versions`).
+pub fn versions_dir(ws: &Path, id: &str) -> Result<PathBuf, String> {
+    check_id(id)?;
+    Ok(mixes_dir(ws).join(format!("{id}.versions")))
+}
+
+/// What the version list shows about a mix.
+pub fn summary(m: &Mix) -> Value {
+    json!({"tracks": m.tracks.len(), "clips": m.tracks.iter().map(|t| t.clips.len()).sum::<usize>()})
+}
+
 fn check_id(id: &str) -> Result<(), String> {
     let ok = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     if ok { Ok(()) } else { Err(format!("bad mix id '{id}'")) }
@@ -556,9 +567,10 @@ pub fn delete(ws: &Path, id: &str) -> Result<bool, String> {
         return Ok(false);
     }
     super::pipeline::move_to_trash(ws, &file).map_err(|e| e.to_string())?;
-    let dir = mixes_dir(ws).join(id);
-    if dir.exists() {
-        super::pipeline::move_to_trash(ws, &dir).map_err(|e| e.to_string())?;
+    for dir in [mixes_dir(ws).join(id), mixes_dir(ws).join(format!("{id}.versions"))] {
+        if dir.exists() {
+            super::pipeline::move_to_trash(ws, &dir).map_err(|e| e.to_string())?;
+        }
     }
     Ok(true)
 }

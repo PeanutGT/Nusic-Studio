@@ -177,6 +177,9 @@ export type EditOp =
   | { op: "gain"; db: number; start: number | null; end: number | null }
   | ({ op: "eq" } & EqSettings);
 
+/** A saved version of a mix or edit list (E5). */
+export type VersionInfo = { n: number; saved_at: string; label: string; auto: boolean; summary: { tracks?: number; clips?: number; edits?: number } | null };
+
 /** EQ (milestone E4): low cut, low shelf, middle bell, high shelf, high cut. Cuts at 0 Hz are off. */
 export type EqSettings = {
   /** The preset the values came from; null once a value is changed by hand. */
