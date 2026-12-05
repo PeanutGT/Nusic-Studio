@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { fmtTime } from "./editText";
 import AutomationLane from "./Automation";
 import { eqSummary, isActive } from "./eq";
+import Versions from "./Versions";
 import { t } from "./i18n";
 import ToneEditor from "./Tone";
 import {
@@ -17,6 +18,7 @@ import {
   type MixView,
   type Take,
   type TonePreset,
+  type VersionInfo,
 } from "./types";
 
 const MAX_TRACKS = 8;
@@ -217,6 +219,20 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
         mix: { id: "", name: t.mix.defaultName((list?.length ?? 0) + 1), tracks: [newTrack(1), newTrack(2)], master: null },
       });
       opened.current = true;
+      refreshList();
+      setHist({ stack: [m], at: 0, tag: "" });
+      setView(null);
+      setSelClip(null);
+      setExportName(m.name);
+      setExportNote("");
+    } catch (e) {
+      setErr(errorText(e));
+    }
+  };
+  const duplicate = async () => {
+    if (!mix) return;
+    try {
+      const m = await invoke<Mix>("mix_save", { mix: { ...mix, id: "", name: t.versions.copyName(mix.name) } });
       refreshList();
       setHist({ stack: [m], at: 0, tag: "" });
       setView(null);
@@ -572,6 +588,7 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
           </label>
         )}
         <button onClick={create}>{t.mix.newMix}</button>
+        {mix && <button onClick={duplicate}>{t.versions.duplicate}</button>}
         {mix && (
           <button className="link" onClick={remove}>
             {t.mix.deleteMix}
@@ -580,6 +597,25 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
       </div>
 
       {list && list.length === 0 && !mix && <p className="muted">{t.mix.empty}</p>}
+      {mix && (
+        <details className="tone-section mix-versions">
+          <summary>
+            <h4>{t.versions.title}</h4>
+          </summary>
+          <Versions
+            reloadKey={mix.id}
+            load={() => invoke<VersionInfo[]>("mix_versions", { id: mix.id })}
+            save={(label, auto) => invoke("mix_save_version", { mix, label, auto })}
+            restore={async (n) => {
+              const m = await invoke<Mix>("mix_version", { id: mix.id, n });
+              change(() => m);
+              setSelClip(null);
+            }}
+            remove={(n) => invoke("mix_delete_version", { id: mix.id, n })}
+            summary={(v) => t.versions.mixSummary(v.summary?.tracks ?? 0, v.summary?.clips ?? 0)}
+          />
+        </details>
+      )}
 
       {mix && (
         <div className="mix-body">

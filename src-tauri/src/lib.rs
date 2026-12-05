@@ -4,7 +4,7 @@ pub mod settings;
 pub mod setup;
 
 use engine::{Engine, EngineError, EngineStatus, Launch, gpu};
-use serde_json::Value;
+use serde_json::{Value, json};
 use settings::Settings;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -297,6 +297,68 @@ async fn mix_delete(state: State<'_, AppState>, id: String) -> Result<bool, Engi
     studio::mix::delete(&state.ws(), &id).map_err(|e| EngineError::new("mix", e, ""))
 }
 
+// ---- saved versions (E5) -------------------------------------------------------------------
+
+fn verr(e: String) -> EngineError {
+    EngineError::new("versions", e, "")
+}
+
+#[tauri::command]
+async fn mix_versions(state: State<'_, AppState>, id: String) -> Result<Vec<studio::versions::VersionInfo>, EngineError> {
+    Ok(studio::versions::list(&studio::mix::versions_dir(&state.ws(), &id).map_err(verr)?))
+}
+
+/// Save the mix and keep a copy of it as a version.
+#[tauri::command]
+async fn mix_save_version(state: State<'_, AppState>, mix: studio::mix::Mix, label: String, auto: Option<bool>) -> Result<studio::versions::VersionInfo, EngineError> {
+    let ws = state.ws();
+    let mix = studio::mix::save(&ws, &mix).map_err(verr)?;
+    let dir = studio::mix::versions_dir(&ws, &mix.id).map_err(verr)?;
+    studio::versions::save(&dir, &label, auto.unwrap_or(false), studio::mix::summary(&mix), json!(mix)).map_err(verr)
+}
+
+/// A saved version of a mix, with the mix's current id (the app applies it as a normal change).
+#[tauri::command]
+async fn mix_version(state: State<'_, AppState>, id: String, n: u64) -> Result<studio::mix::Mix, EngineError> {
+    let v = studio::versions::payload(&studio::mix::versions_dir(&state.ws(), &id).map_err(verr)?, n).map_err(verr)?;
+    let mut m: studio::mix::Mix = serde_json::from_value(v).map_err(|e| verr(format!("version {n} is unreadable: {e}")))?;
+    m.id = id;
+    Ok(m)
+}
+
+#[tauri::command]
+async fn mix_delete_version(state: State<'_, AppState>, id: String, n: u64) -> Result<bool, EngineError> {
+    studio::versions::delete(&studio::mix::versions_dir(&state.ws(), &id).map_err(verr)?, n).map_err(verr)
+}
+
+fn take_dir(state: &State<'_, AppState>, id: &str) -> Result<PathBuf, EngineError> {
+    let take = state.library()?.get(id).ok_or_else(|| err(format!("unknown take '{id}'")))?;
+    Ok(PathBuf::from(take["dir"].as_str().unwrap_or("")))
+}
+
+#[tauri::command]
+async fn edit_versions(state: State<'_, AppState>, id: String, variant: i64) -> Result<Vec<studio::versions::VersionInfo>, EngineError> {
+    Ok(studio::versions::list(&studio::edit::versions_dir(&take_dir(&state, &id)?, variant)))
+}
+
+#[tauri::command]
+async fn edit_save_version(state: State<'_, AppState>, id: String, variant: i64, ops: Vec<studio::edit::EditOp>, label: String, auto: Option<bool>) -> Result<studio::versions::VersionInfo, EngineError> {
+    studio::edit::validate(&ops).map_err(verr)?;
+    let dir = studio::edit::versions_dir(&take_dir(&state, &id)?, variant);
+    studio::versions::save(&dir, &label, auto.unwrap_or(false), json!({"edits": ops.len()}), json!({"ops": ops})).map_err(verr)
+}
+
+#[tauri::command]
+async fn edit_version(state: State<'_, AppState>, id: String, variant: i64, n: u64) -> Result<Vec<studio::edit::EditOp>, EngineError> {
+    let v = studio::versions::payload(&studio::edit::versions_dir(&take_dir(&state, &id)?, variant), n).map_err(verr)?;
+    serde_json::from_value(v["ops"].clone()).map_err(|e| verr(format!("version {n} is unreadable: {e}")))
+}
+
+#[tauri::command]
+async fn edit_delete_version(state: State<'_, AppState>, id: String, variant: i64, n: u64) -> Result<bool, EngineError> {
+    studio::versions::delete(&studio::edit::versions_dir(&take_dir(&state, &id)?, variant), n).map_err(verr)
+}
+
 /// Save the mix, render it (master included), measure it and write a preview to play.
 #[tauri::command]
 async fn mix_render(state: State<'_, AppState>, mix: studio::mix::Mix) -> Result<studio::mix::MixView, EngineError> {
@@ -500,6 +562,14 @@ pub fn run() {
             mix_delete,
             mix_render,
             mix_export,
+            mix_versions,
+            mix_save_version,
+            mix_version,
+            mix_delete_version,
+            edit_versions,
+            edit_save_version,
+            edit_version,
+            edit_delete_version,
             knob_table,
             set_setting,
             unset_setting,
