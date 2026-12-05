@@ -204,10 +204,9 @@ pub struct View {
 
 pub const PEAK_BUCKETS: usize = 1600;
 
-/// Render `ops` over `src`, write the preview WAV as `<preview_dir>/<name>.wav` and summarise it.
+/// Write `a` as the 16-bit preview WAV `<preview_dir>/<key>-<rev>.wav` and return its path.
 /// Older previews of the same `key` are removed so the cache folder does not grow.
-pub fn make_view(src: &Audio, ops: &[EditOp], preview_dir: &Path, key: &str, rev: u64) -> Result<View, String> {
-    let out = render(src, ops)?;
+pub fn write_preview(a: &Audio, preview_dir: &Path, key: &str, rev: u64) -> Result<String, String> {
     std::fs::create_dir_all(preview_dir).map_err(|e| format!("cannot create {}: {e}", preview_dir.display()))?;
     if let Ok(rd) = std::fs::read_dir(preview_dir) {
         for f in rd.flatten() {
@@ -217,7 +216,14 @@ pub fn make_view(src: &Audio, ops: &[EditOp], preview_dir: &Path, key: &str, rev
         }
     }
     let path = preview_dir.join(format!("{key}-{rev}.wav"));
-    super::post::audio::encode(&out, &path, "wav", &Default::default())?;
+    super::post::audio::encode(a, &path, "wav", &Default::default())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Render `ops` over `src`, write the preview WAV (see `write_preview`) and summarise it.
+pub fn make_view(src: &Audio, ops: &[EditOp], preview_dir: &Path, key: &str, rev: u64) -> Result<View, String> {
+    let out = render(src, ops)?;
+    let preview = write_preview(&out, preview_dir, key, rev)?;
     Ok(View {
         ops: ops.to_vec(),
         sr: out.sr,
@@ -225,7 +231,7 @@ pub fn make_view(src: &Audio, ops: &[EditOp], preview_dir: &Path, key: &str, rev
         source_duration: src.seconds(),
         peaks: peaks(&out, PEAK_BUCKETS),
         peak_db: sample_peak_db(&out),
-        preview: path.to_string_lossy().into_owned(),
+        preview,
     })
 }
 

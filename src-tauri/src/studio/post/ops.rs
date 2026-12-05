@@ -6,14 +6,16 @@
 //!   {"op":"fit", "duration": 90 | "spec", "snap":"none"|"bars"}
 //!   {"op":"fade", "in":0.0, "out":2.0}
 //!   {"op":"loop", "crossfade":2.0, "snap_bars":true}
-//!   {"op":"loudnorm", "target_lufs":-16, "true_peak_db":-1.5}
+//!   {"op":"loudnorm", "target_lufs":-16, "true_peak_db":-1.5, "style":"natural"|"punch"}
 //!   {"op":"export", "formats":["flac","ogg"]}
 //! Any step may carry "when": "loopable" | "not_loopable".
 //!
 //! Loudness is one plain gain, capped so the true peak stays under the ceiling: no compression,
 //! the dynamics stay intact (v3.7's fix for the muffled, "blocked" highs of ffmpeg's dynamic mode).
+//! The opt-in "punch" style (milestone E2) compresses gently and limits instead; see `dynamics`.
 
 use super::analyze;
+use super::dynamics;
 use super::audio::{self, Audio, Tags};
 use crate::studio::json::{Obj, num, py_float, py_str, read_json, truthy, write_json};
 use crate::studio::pipeline::slugify;
@@ -39,7 +41,25 @@ pub struct Ctx {
     pub looped: bool,
     pub lufs_target: Option<f64>,
     pub tp_target: Option<f64>,
+    /// What the loudness step did, for the master view (E2).
+    pub master: Option<MasterStats>,
 }
+
+/// What the loudness step changed: style, linear gain and, for "punch", the most compression and
+/// limiting it applied (dB).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize)]
+pub struct MasterStats {
+    pub style: String,
+    pub gain_db: f64,
+    pub compression_db: f64,
+    pub limiting_db: f64,
+}
+
+pub const STYLES: [&str; 2] = ["natural", "punch"];
+/// "punch": compress what is louder than the track's integrated loudness plus this much (dB).
+pub const PUNCH_THRESHOLD_OVER_LUFS: f64 = 2.0;
+/// "punch": push peaks at most this far into the limiter; quieter results are reported instead.
+pub const PUNCH_MAX_LIMIT_DB: f64 = 6.0;
 
 impl Ctx {
     pub fn new(cfg: &Value) -> Self {
@@ -180,6 +200,10 @@ pub fn make_loop(a: Audio, p: &Value, ctx: &mut Ctx) -> Audio {
 pub fn loudnorm(mut a: Audio, p: &Value, ctx: &mut Ctx) -> Result<Audio, String> {
     let target = param(p, "target_lufs", ctx.loudness_lufs);
     let tp = param(p, "true_peak_db", ctx.true_peak_db);
+    let style = p.get("style").and_then(Value::as_str).unwrap_or("natural");
+    if !STYLES.contains(&style) {
+        return Err(format!("unknown master style '{style}'. Known: {}", STYLES.join(", ")));
+    }
     ctx.lufs_target = Some(target); // the report checks against what was asked for
     ctx.tp_target = Some(tp);
     let m = analyze::loudness(&a)?;
@@ -187,6 +211,9 @@ pub fn loudnorm(mut a: Audio, p: &Value, ctx: &mut Ctx) -> Result<Audio, String>
         ctx.warnings.push("loudnorm: audio is (almost) silent, skipped".into());
         return Ok(a);
     };
+    if style == "punch" {
+        return punch(a, measured, target, tp, ctx);
+    }
     let mut gain = target - measured;
     if let Some(peak) = m.true_peak_db
         && peak + gain > tp - TP_MARGIN_DB
@@ -199,8 +226,57 @@ pub fn loudnorm(mut a: Audio, p: &Value, ctx: &mut Ctx) -> Result<Audio, String>
         ));
     }
     ctx.notes.push(format!("loudness {measured:.1} -> {:.1} LUFS (linear gain {gain:+.1} dB)", measured + gain));
+    ctx.master = Some(MasterStats { style: style.into(), gain_db: gain, ..Default::default() });
     let g = 10f64.powf(gain / 20.0);
     a.frames.iter_mut().for_each(|f| scale(f, g));
+    Ok(a)
+}
+
+fn gain_db(a: &mut Audio, db: f64) {
+    let g = 10f64.powf(db / 20.0);
+    a.frames.iter_mut().for_each(|f| scale(f, g));
+}
+
+fn sample_peak_db(a: &Audio) -> f64 {
+    let p = a.frames.iter().flatten().fold(0f32, |m, s| m.max(s.abs()));
+    20.0 * (p.max(1e-9) as f64).log10()
+}
+
+/// The opt-in "punch" style: 2:1 compression above the track's own loudness, gain to the target,
+/// then a look-ahead limiter at the true-peak ceiling (at most `PUNCH_MAX_LIMIT_DB` deep).
+fn punch(mut a: Audio, measured: f64, target: f64, tp: f64, ctx: &mut Ctx) -> Result<Audio, String> {
+    let ceiling = tp - TP_MARGIN_DB;
+    let compression = dynamics::compress(&mut a, measured + PUNCH_THRESHOLD_OVER_LUFS);
+    let (mut total, mut limiting) = (0.0, 0.0f64);
+    let mut now = analyze::integrated(&a)?.unwrap_or(measured);
+    // Limiting takes a little loudness back off the peaks, so aim again once.
+    for _ in 0..2 {
+        let gain = (target - now).min(ceiling + PUNCH_MAX_LIMIT_DB - sample_peak_db(&a));
+        gain_db(&mut a, gain);
+        total += gain;
+        limiting = limiting.max(dynamics::limit(&mut a, 10f64.powf(ceiling / 20.0) as f32));
+        now = analyze::integrated(&a)?.unwrap_or(now);
+        if (target - now).abs() < 0.2 {
+            break;
+        }
+    }
+    // The limiter holds sample peaks; what overshoots between samples comes off as plain gain.
+    if let Some(peak) = analyze::loudness(&a)?.true_peak_db.filter(|p| *p > ceiling) {
+        gain_db(&mut a, ceiling - peak);
+        total += ceiling - peak;
+        now += ceiling - peak;
+    }
+    if target - now > 0.5 {
+        ctx.warnings.push(format!(
+            "punch: limiting capped at {} dB allows only {now:.1} LUFS (target {})",
+            py_float(PUNCH_MAX_LIMIT_DB),
+            py_float(target)
+        ));
+    }
+    ctx.notes.push(format!(
+        "loudness {measured:.1} -> {now:.1} LUFS (punch: compression up to {compression:.1} dB, gain {total:+.1} dB, limiting up to {limiting:.1} dB)"
+    ));
+    ctx.master = Some(MasterStats { style: "punch".into(), gain_db: total, compression_db: compression, limiting_db: limiting });
     Ok(a)
 }
 
@@ -262,10 +338,19 @@ pub struct Target<'a> {
     pub preview: bool,
 }
 
-/// Decode `src`, run the steps, export, and measure the result.
-/// Returns `{files, applied, notes, warnings, report}` like v3.7.
-pub fn run_steps(src: &Path, steps: &[Value], out: &Target, cfg: &Value, spec: &Value, loudness: Option<&Obj>) -> Result<Value, String> {
-    let (out_dir, base, preview) = (out.dir, out.base, out.preview);
+/// The audio after a workflow's steps, with what the report needs to know about how it got there.
+pub struct Processed {
+    pub audio: Audio,
+    pub ctx: Ctx,
+    pub applied: Vec<String>,
+    pub formats: Vec<String>,
+    pub loopable: bool,
+}
+
+/// Run the steps (all but `export`) over `x`. `loudness` (a resolved preset, possibly carrying a
+/// master `style`) overrides the workflow's loudness step, or adds one before the export.
+/// Export and the master preview (E2) both come through here, so they hear and measure the same thing.
+pub fn process(mut x: Audio, steps: &[Value], cfg: &Value, spec: &Value, loudness: Option<&Obj>) -> Result<Processed, String> {
     let mut steps = steps.to_vec();
     if let Some(l) = loudness {
         // a chosen preset wins over the workflow's own target; add the step if it had none
@@ -285,9 +370,8 @@ pub fn run_steps(src: &Path, steps: &[Value], out: &Target, cfg: &Value, spec: &
         }
     }
     let sr = cfg["postprocess"]["sample_rate"].as_u64().unwrap_or(48000) as u32;
-    let mut x = audio::decode(src)?;
     if x.sr != sr {
-        return Err(format!("{} is {} Hz; this version only processes {sr} Hz audio", src.display(), x.sr));
+        return Err(format!("the audio is {} Hz; this version only processes {sr} Hz audio", x.sr));
     }
     let mut ctx = Ctx::new(cfg);
     ctx.bpm = num(spec.get("bpm"));
@@ -316,12 +400,37 @@ pub fn run_steps(src: &Path, steps: &[Value], out: &Target, cfg: &Value, spec: &
         x = apply(op, x, step, &mut ctx)?;
         applied.push(op.into());
     }
+    Ok(Processed { audio: x, ctx, applied, formats, loopable })
+}
+
+/// The measurement report of processed audio, with its `qc` notes and automatic-check `issues`.
+/// `loud` is measured by the caller: on the written file for an export, on the samples for a preview.
+pub fn report(p: &Processed, loud: Result<analyze::Loudness, String>) -> Value {
+    let (x, ctx) = (&p.audio, &p.ctx);
+    let mut report = analyze::analyze(x, Some(loud), ctx.bar_samples(x.sr));
+    let ran = |op: &str| p.applied.iter().any(|a| a == op);
+    let lufs = ctx.lufs_target.unwrap_or(ctx.loudness_lufs);
+    let tp = ctx.tp_target.unwrap_or(ctx.true_peak_db);
+    let expected = if ran("fit") { ctx.duration.clone() } else { None };
+    report["qc"] = json!(analyze::qc_notes(&report, ran("loudnorm").then_some(lufs), tp, expected.as_ref(), ctx.looped));
+    report["issues"] = json!(analyze::inspect(x, ctx.looped || p.loopable));
+    report
+}
+
+/// Decode `src`, run the steps, export, and measure the result.
+/// Returns `{files, applied, notes, warnings, report}` like v3.7.
+pub fn run_steps(src: &Path, steps: &[Value], out: &Target, cfg: &Value, spec: &Value, loudness: Option<&Obj>) -> Result<Value, String> {
+    let (out_dir, base, preview) = (out.dir, out.base, out.preview);
+    let decoded = audio::decode(src)?;
+    let p = process(decoded, steps, cfg, spec, loudness).map_err(|e| e.replace("the audio is", &format!("{} is", src.display())))?;
+    let formats = &p.formats;
     if formats.is_empty() {
         return Err("no export format".into());
     }
     if let Some(bad) = formats.iter().find(|f| !audio::FORMATS.contains(&f.as_str())) {
         return Err(format!("unknown export format '{bad}'. Known: {}", audio::FORMATS.join(", ")));
     }
+    let x = &p.audio;
     let title = spec.get("title").filter(|t| truthy(t)).map_or(base.to_string(), py_str);
     let style = spec.get("style").filter(|s| !s.is_null()).map_or("None".into(), py_str);
     let caption = spec.get("caption").map_or(String::new(), py_str);
@@ -329,12 +438,12 @@ pub fn run_steps(src: &Path, steps: &[Value], out: &Target, cfg: &Value, spec: &
     let tags = Tags { title, comment };
     std::fs::create_dir_all(out_dir).map_err(|e| format!("cannot create {}: {e}", out_dir.display()))?;
     let mut files = vec![];
-    for fmt in &formats {
+    for fmt in formats {
         let name = format!("{base}.{}", audio::extension(fmt));
-        audio::encode(&x, &out_dir.join(&name), fmt, &tags)?;
+        audio::encode(x, &out_dir.join(&name), fmt, &tags)?;
         files.push(name);
     }
-    if preview && ctx.looped {
+    if preview && p.ctx.looped {
         let twice = Audio { sr: x.sr, frames: [x.frames.as_slice(), x.frames.as_slice()].concat() };
         let name = format!("{base}.loop-preview.{}", audio::extension(&formats[0]));
         audio::encode(&twice, &out_dir.join(&name), &formats[0], &tags)?;
@@ -343,14 +452,12 @@ pub fn run_steps(src: &Path, steps: &[Value], out: &Target, cfg: &Value, spec: &
 
     // Loudness is measured on what was written (lossy codecs move the peak); the rest on the samples.
     let written = audio::decode(&out_dir.join(&files[0])).and_then(|w| analyze::loudness(&w));
-    let mut report = analyze::analyze(&x, Some(written), ctx.bar_samples(sr));
-    let ran = |op: &str| applied.iter().any(|a| a == op);
-    let lufs = ctx.lufs_target.unwrap_or(ctx.loudness_lufs);
-    let tp = ctx.tp_target.unwrap_or(ctx.true_peak_db);
-    let expected = if ran("fit") { ctx.duration.clone() } else { None };
-    report["qc"] = json!(analyze::qc_notes(&report, ran("loudnorm").then_some(lufs), tp, expected.as_ref(), ctx.looped));
-    report["issues"] = json!(analyze::inspect(&x, ctx.looped || loopable));
-    Ok(json!({"files": files, "applied": applied, "notes": ctx.notes, "warnings": ctx.warnings, "report": report}))
+    let report = report(&p, written);
+    let mut out = json!({"files": files, "applied": p.applied, "notes": p.ctx.notes, "warnings": p.ctx.warnings, "report": report});
+    if let Some(m) = &p.ctx.master {
+        out["master"] = json!(m);
+    }
+    Ok(out)
 }
 
 /// What a finalize request asks for (all optional: the take's workflow and picked variant).
@@ -367,6 +474,38 @@ pub struct FinalizeInput {
     /// edit list saved with the variant is used. The result is handed on as a lossless 24-bit WAV, so exporting never stacks codec damage.
     #[serde(default)]
     pub edits: Option<Vec<crate::studio::edit::EditOp>>,
+    /// Master style (E2): "natural" (default, one linear gain) or the opt-in "punch".
+    #[serde(default)]
+    pub style: Option<String>,
+}
+
+/// The loudness override for a request: the chosen preset (or number), plus the master style when
+/// one other than the default was asked for. `None` keeps the workflow's own loudness step as is.
+pub fn master_override(cfg: &Value, loudness: Option<&Value>, style: Option<&str>) -> Result<Option<Obj>, String> {
+    let mut loud = resolve_loudness(cfg, loudness)?;
+    if let Some(st) = style.filter(|s| !s.is_empty() && *s != "natural") {
+        if !STYLES.contains(&st) {
+            return Err(format!("unknown master style '{st}'. Known: {}", STYLES.join(", ")));
+        }
+        loud.get_or_insert_with(Obj::new).insert("style".into(), json!(st));
+    }
+    Ok(loud)
+}
+
+/// The steps a take is finalized with: the request's own, else its workflow's (request, spec, config default).
+pub fn take_steps(take: &Value, cfg: &Value, workflows: &Obj, input: &FinalizeInput) -> Vec<Value> {
+    if let Some(s) = &input.steps {
+        return s.clone();
+    }
+    let spec = take.get("spec").cloned().unwrap_or(json!({}));
+    let wf_id = input
+        .workflow
+        .clone()
+        .filter(|w| !w.is_empty())
+        .or_else(|| spec.get("workflow").and_then(Value::as_str).filter(|w| !w.is_empty()).map(String::from))
+        .or_else(|| cfg["workflow"]["default"].as_str().map(String::from))
+        .unwrap_or_default();
+    workflow_steps(workflows.get(&wf_id))
 }
 
 /// Finalize one variant of a take into `<take>/final/` and record it in `final.json`.
@@ -382,19 +521,7 @@ pub fn run_for_take(take: &Value, cfg: &Value, workflows: &Obj, input: &Finalize
         return Err(format!("take has no variant {variant} (have [{}])", have.join(", ")));
     };
     let spec = take.get("spec").cloned().unwrap_or(json!({}));
-    let steps = match &input.steps {
-        Some(s) => s.clone(),
-        None => {
-            let wf_id = input
-                .workflow
-                .clone()
-                .filter(|w| !w.is_empty())
-                .or_else(|| spec.get("workflow").and_then(Value::as_str).filter(|w| !w.is_empty()).map(String::from))
-                .or_else(|| cfg["workflow"]["default"].as_str().map(String::from))
-                .unwrap_or_default();
-            workflow_steps(workflows.get(&wf_id))
-        }
-    };
+    let steps = take_steps(take, cfg, workflows, input);
     let title = take.get("title").filter(|t| truthy(t)).map_or(id.clone(), py_str);
     let base = input.name.clone().filter(|n| !n.trim().is_empty()).map_or_else(|| format!("{}_v{variant}", slugify(&title, 48)), |n| slugify(&n, 80));
     let mut src = dir.join(m["file"].as_str().ok_or("variant has no file")?);
@@ -406,7 +533,7 @@ pub fn run_for_take(take: &Value, cfg: &Value, workflows: &Obj, input: &Finalize
         std::fs::create_dir_all(src.parent().unwrap()).map_err(|e| format!("cannot create {}: {e}", src.parent().unwrap().display()))?;
         audio::encode(&edited, &src, "wav24", &Tags::default())?;
     }
-    let loud = resolve_loudness(cfg, input.loudness.as_ref())?;
+    let loud = master_override(cfg, input.loudness.as_ref(), input.style.as_deref())?;
     let final_dir = dir.join("final");
     let target = Target { dir: &final_dir, base: &base, preview: input.preview };
     let result = run_steps(&src, &steps, &target, cfg, &spec, loud.as_ref())?;
