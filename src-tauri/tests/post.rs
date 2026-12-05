@@ -289,6 +289,13 @@ fn finalize_applies_the_edits_before_the_steps() {
     assert_eq!(got.len(), src.len() - 2 * 48000);
     assert!(got.frames.iter().zip(&want.frames).all(|(g, w)| (g[0] - w[0]).abs() < 1e-6));
     assert!(got.frames[got.len() - 1][0].abs() < 1e-4);
+
+    // a request without an edit list picks up the one saved with the variant
+    nusic_studio_lib::studio::edit::save_ops(&dir, 1, &[EditOp::Delete { start: 0.0, end: 1.0 }]).unwrap();
+    let saved = ops::FinalizeInput { steps: Some(vec![json!({"op": "export", "formats": ["wav24"]})]), name: Some("saved".into()), ..Default::default() };
+    let rec = ops::run_for_take(&take, &cfg(), &Default::default(), &saved).unwrap();
+    let got = audio::decode(&dir.join("final").join(rec["files"][0].as_str().unwrap())).unwrap();
+    assert_eq!(got.len(), src.len() - 48000);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -97,6 +97,27 @@ export type Take = {
   picked: number | null;
 };
 
+/** One non-destructive edit. Times are seconds on the timeline as it is when the op runs. */
+export type EditOp =
+  | { op: "delete"; start: number; end: number }
+  | { op: "silence"; start: number; end: number }
+  | { op: "fade_in"; secs: number }
+  | { op: "fade_out"; secs: number }
+  | { op: "gain"; db: number; start: number | null; end: number | null };
+
+/** The rendered state of one variant after its edits (from edit_open / edit_render). */
+export type EditView = {
+  ops: EditOp[];
+  sr: number;
+  duration: number;
+  source_duration: number;
+  /** [min, max] per bucket, -1..1. */
+  peaks: [number, number][];
+  peak_db: number;
+  /** Absolute path of the preview WAV. */
+  preview: string;
+};
+
 export function errorText(e: unknown): string {
   const err = e as Partial<EngineError>;
   if (err && typeof err === "object" && err.code) {

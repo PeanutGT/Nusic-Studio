@@ -254,3 +254,89 @@ button.link {
   margin: 6px 0;
   align-items: center;
 }
+
+/* Editor (E1): one take at a time, under its library entry. */
+.editor {
+  margin: 10px 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+}
+
+.editor-head {
+  justify-content: space-between;
+}
+
+.editor-head h3 {
+  margin: 0;
+}
+
+.editor-checks {
+  margin-bottom: 8px;
+}
+
+.editor .chips button.chip {
+  padding: 2px 12px;
+}
+
+.wave {
+  display: block;
+  width: 100%;
+  height: 112px;
+  margin: 4px 0 8px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid color-mix(in srgb, var(--fg) 12%, transparent);
+  cursor: text;
+  touch-action: none;
+}
+
+.wave:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.mono {
+  font-variant-numeric: tabular-nums;
+}
+
+.editor button.play {
+  min-width: 5em;
+}
+
+.editor label.check,
+.editor .field label {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+}
+
+.editor .tools {
+  flex-wrap: wrap;
+}
+
+.editor .field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+
+.editor .field input {
+  width: 4.5em;
+}
+
+.chip.op {
+  border: 1px solid color-mix(in srgb, var(--fg) 20%, transparent);
+}
+
+.editor .hint {
+  margin: 4px 0 0;
+}
+
+.take-actions {
+  margin: 4px 0 0;
+}

@@ -1,0 +1,503 @@
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { t } from "./i18n";
+import Issues from "./Issues";
+import { errorText, type EditOp, type EditView, type Take } from "./types";
+
+/** m:ss.s */
+export function fmtTime(s: number): string {
+  const d = Math.max(0, Math.round(s * 10));
+  return `${Math.floor(d / 600)}:${((d % 600) / 10).toFixed(1).padStart(4, "0")}`;
+}
+
+const signed = (db: number) => `${db > 0 ? "+" : ""}${db.toFixed(1)}`;
+
+function opText(o: EditOp): string {
+  const s = t.opText;
+  switch (o.op) {
+    case "delete":
+      return s.delete(fmtTime(o.start), fmtTime(o.end));
+    case "silence":
+      return s.silence(fmtTime(o.start), fmtTime(o.end));
+    case "fade_in":
+      return s.fade_in(o.secs);
+    case "fade_out":
+      return s.fade_out(o.secs);
+    case "gain":
+      return o.start != null && o.end != null
+        ? s.gainRange(signed(o.db), fmtTime(o.start), fmtTime(o.end))
+        : s.gainAll(signed(o.db));
+  }
+}
+
+const GAIN_MIN = -60;
+const GAIN_MAX = 24;
+const okGain = (db: number) => Number.isFinite(db) && db !== 0 && db >= GAIN_MIN && db <= GAIN_MAX;
+
+type Sel = [number, number];
+
+function draw(c: HTMLCanvasElement, view: EditView, pos: number, sel: Sel | null) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth;
+  const h = c.clientHeight;
+  if (!w || !h) return;
+  c.width = Math.round(w * dpr);
+  c.height = Math.round(h * dpr);
+  const g = c.getContext("2d");
+  if (!g) return;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const css = getComputedStyle(c);
+  const fg = css.getPropertyValue("--fg").trim() || "#888";
+  const muted = css.getPropertyValue("--muted").trim() || "#888";
+  const accent = css.getPropertyValue("--accent").trim() || "#c60";
+  const dur = view.duration || 1;
+  const x = (s: number) => (s / dur) * w;
+  const mid = h / 2;
+
+  if (sel) {
+    g.fillStyle = accent;
+    g.globalAlpha = 0.13;
+    g.fillRect(x(sel[0]), 0, x(sel[1]) - x(sel[0]), h);
+    g.globalAlpha = 0.55;
+    g.fillRect(x(sel[0]), 0, 1, h);
+    g.fillRect(x(sel[1]) - 1, 0, 1, h);
+  }
+
+  g.fillStyle = fg;
+  g.globalAlpha = 0.12;
+  g.fillRect(0, Math.floor(mid), w, 1);
+
+  // One column per CSS pixel, min/max over the buckets it covers; the played part is darker.
+  const peaks = view.peaks;
+  const n = peaks.length;
+  const amp = mid - 3;
+  const ph = x(pos);
+  for (let i = 0; i < w && n; i++) {
+    const b0 = Math.floor((i / w) * n);
+    const b1 = Math.max(b0 + 1, Math.floor(((i + 1) / w) * n));
+    let lo = 0;
+    let hi = 0;
+    for (let b = b0; b < b1 && b < n; b++) {
+      lo = Math.min(lo, peaks[b][0]);
+      hi = Math.max(hi, peaks[b][1]);
+    }
+    const top = mid - Math.min(1, hi) * amp;
+    const bot = mid - Math.max(-1, lo) * amp;
+    const played = i < ph;
+    g.fillStyle = played ? fg : muted;
+    g.globalAlpha = played ? 0.8 : 0.5;
+    g.fillRect(i, top, 1, Math.max(1, bot - top));
+  }
+
+  g.globalAlpha = 1;
+  g.fillStyle = accent;
+  g.fillRect(Math.round(ph) - 1, 0, 2, h);
+  g.beginPath();
+  g.moveTo(ph - 5, 0);
+  g.lineTo(ph + 5, 0);
+  g.lineTo(ph, 6);
+  g.fill();
+}
+
+/** Listen to one take, compare its variants and build a non-destructive edit list. */
+export default function Editor({
+  take,
+  onClose,
+  onState,
+}: {
+  take: Take;
+  onClose: () => void;
+  /** Reports the variant and edit list in the editor, so the export can use them. */
+  onState: (variant: number, ops: EditOp[]) => void;
+}) {
+  const [variant, setVariant] = useState<number>(take.picked ?? take.checks[0]?.index ?? 1);
+  const [view, setView] = useState<EditView | null>(null);
+  const [hist, setHist] = useState<{ stack: EditOp[][]; at: number }>({ stack: [[]], at: 0 });
+  const [sel, setSel] = useState<Sel | null>(null);
+  const [pos, setPos] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [loop, setLoop] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [selDb, setSelDb] = useState("-6");
+  const [fadeIn, setFadeIn] = useState("2");
+  const [fadeOut, setFadeOut] = useState("3");
+  const [allDb, setAllDb] = useState("-3");
+  const [width, setWidth] = useState(0);
+  const [scheme, setScheme] = useState(0);
+  const audio = useRef<HTMLAudioElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const req = useRef(0);
+  /** Where the playhead should be, kept across preview swaps (a new src resets the element to 0). */
+  const at = useRef(0);
+  /** Set while a new preview is on its way: whether to keep playing once it has loaded. */
+  const resume = useRef<{ play: boolean } | null>(null);
+  const drag = useRef<{ s0: number; x0: number; moved: boolean } | null>(null);
+
+  const ops = hist.stack[hist.at];
+  const dur = view?.duration ?? 0;
+
+  /** ops === null opens the variant's saved edits; otherwise renders (and saves) `ops`. Stale replies are dropped. */
+  const load = useCallback(
+    async (v: number, next: EditOp[] | null) => {
+      const id = ++req.current;
+      const a = audio.current;
+      resume.current ??= { play: !!a && !a.paused };
+      setBusy(true);
+      setErr("");
+      try {
+        const res =
+          next === null
+            ? await invoke<EditView>("edit_open", { id: take.id, variant: v })
+            : await invoke<EditView>("edit_render", { id: take.id, variant: v, ops: next });
+        if (id !== req.current) return;
+        // Same file again means no reload, so nothing to wait for.
+        setView((old) => {
+          if (old?.preview === res.preview) resume.current = null;
+          return res;
+        });
+        if (next === null) setHist({ stack: [res.ops], at: 0 });
+      } catch (e) {
+        if (id !== req.current) return;
+        resume.current = null;
+        setErr(errorText(e));
+      } finally {
+        if (id === req.current) setBusy(false);
+      }
+    },
+    [take.id],
+  );
+
+  useEffect(() => {
+    setSel(null);
+    load(variant, null);
+  }, [variant, load]);
+
+  useEffect(() => onState(variant, ops), [variant, ops]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const commit = (next: EditOp[]) => {
+    setHist((h) => ({ stack: [...h.stack.slice(0, h.at + 1), next], at: h.at + 1 }));
+    load(variant, next);
+  };
+  const undo = () => {
+    if (hist.at === 0) return;
+    setHist({ ...hist, at: hist.at - 1 });
+    setSel(null);
+    load(variant, hist.stack[hist.at - 1]);
+  };
+  const redo = () => {
+    if (hist.at >= hist.stack.length - 1) return;
+    setHist({ ...hist, at: hist.at + 1 });
+    setSel(null);
+    load(variant, hist.stack[hist.at + 1]);
+  };
+
+  const seek = (s: number) => {
+    const v = Math.min(Math.max(0, s), dur);
+    if (audio.current && !resume.current) audio.current.currentTime = v;
+    at.current = v;
+    setPos(v);
+  };
+  const toggle = () => {
+    const a = audio.current;
+    if (!a || !view) return;
+    if (a.paused) {
+      if (loop && sel && (a.currentTime < sel[0] || a.currentTime >= sel[1])) seek(sel[0]);
+      a.play().catch((e) => setErr(errorText(e)));
+    } else a.pause();
+  };
+  const pick = (n: number) => {
+    const c = take.checks[n - 1];
+    if (c && c.index !== variant) setVariant(c.index);
+  };
+
+  // Keyboard shortcuts; handlers read through a ref so the listener is installed once.
+  const keys = useRef({ toggle, undo, redo, pick, clear: () => setSel(null) });
+  keys.current = { toggle, undo, redo, pick, clear: () => setSel(null) };
+  useEffect(() => {
+    const typing = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      return tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA";
+    };
+    const down = (e: KeyboardEvent) => {
+      if (typing(e)) return;
+      const k = keys.current;
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      if (e.key === " ") {
+        e.preventDefault();
+        if (!e.repeat) k.toggle();
+      } else if (e.key === "Escape") k.clear();
+      else if (mod && key === "z") {
+        e.preventDefault();
+        if (e.shiftKey) k.redo();
+        else k.undo();
+      } else if (mod && key === "y") {
+        e.preventDefault();
+        k.redo();
+      } else if (!mod && !e.altKey && /^[1-4]$/.test(e.key)) k.pick(Number(e.key));
+    };
+    // Stop a focused button from also being "clicked" by the space bar.
+    const up = (e: KeyboardEvent) => {
+      if (e.key === " " && !typing(e)) e.preventDefault();
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+    };
+  }, []);
+
+  // Follow the playhead while playing; wrap around the selection when looping.
+  useEffect(() => {
+    if (!playing) return;
+    let raf = 0;
+    const tick = () => {
+      const a = audio.current;
+      if (a && !resume.current) {
+        if (loop && sel && a.currentTime >= sel[1]) a.currentTime = sel[0];
+        at.current = a.currentTime;
+        setPos(a.currentTime);
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing, loop, sel]);
+
+  // Redraw on resize and on a light/dark switch.
+  useEffect(() => {
+    const c = canvas.current;
+    if (!c) return;
+    const ro = new ResizeObserver(() => setWidth(c.clientWidth));
+    ro.observe(c);
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const bump = () => setScheme((n) => n + 1);
+    mq.addEventListener("change", bump);
+    return () => {
+      ro.disconnect();
+      mq.removeEventListener("change", bump);
+    };
+  }, []);
+  useEffect(() => {
+    if (canvas.current && view) draw(canvas.current, view, pos, sel);
+  }, [view, pos, sel, width, scheme]);
+
+  const onLoaded = () => {
+    const a = audio.current;
+    const r = resume.current;
+    resume.current = null;
+    if (!a) return;
+    a.currentTime = Math.min(at.current, a.duration || dur);
+    at.current = a.currentTime;
+    setPos(a.currentTime);
+    if (r?.play) a.play().catch(() => {});
+  };
+  const onEnded = () => {
+    const a = audio.current;
+    if (a && loop && sel) {
+      a.currentTime = sel[0];
+      a.play().catch(() => {});
+    }
+  };
+
+  const toSec = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return (Math.min(Math.max(0, e.clientX - r.left), r.width) / (r.width || 1)) * dur;
+  };
+  const onDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (!view || e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = { s0: toSec(e), x0: e.clientX, moved: false };
+  };
+  const onMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const d = drag.current;
+    if (!d) return;
+    if (!d.moved && Math.abs(e.clientX - d.x0) < 4) return;
+    d.moved = true;
+    const s = toSec(e);
+    setSel([Math.min(d.s0, s), Math.max(d.s0, s)]);
+  };
+  const onUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const d = drag.current;
+    drag.current = null;
+    if (!d) return;
+    if (!d.moved) seek(toSec(e));
+    else setSel((s) => (s && s[1] - s[0] >= 0.05 ? s : null));
+  };
+
+  const ready = !!view && !busy;
+  const hasSel = ready && !!sel;
+  const selGain = Number(selDb);
+  const allGain = Number(allDb);
+  const fi = Number(fadeIn);
+  const fo = Number(fadeOut);
+  const okFade = (s: number) => Number.isFinite(s) && s > 0 && s <= dur;
+  const check = take.checks.find((c) => c.index === variant);
+
+  return (
+    <div className="editor">
+      <div className="row editor-head">
+        <h3>{t.editorTitle(take.title)}</h3>
+        <button className="link" onClick={onClose}>
+          {t.editClose}
+        </button>
+      </div>
+
+      {take.checks.length > 1 && (
+        <div className="chips" role="group" aria-label={t.variant(variant)}>
+          {take.checks.map((c, n) => (
+            <button
+              key={c.index}
+              className={`chip${c.index === variant ? " on" : ""}`}
+              aria-pressed={c.index === variant}
+              onClick={() => pick(n + 1)}
+            >
+              {t.variant(c.index)}
+            </button>
+          ))}
+        </div>
+      )}
+      {check && (
+        <div className="small-text editor-checks">
+          <Issues issues={check.qc} />
+        </div>
+      )}
+
+      <canvas
+        ref={canvas}
+        className="wave"
+        role="img"
+        tabIndex={0}
+        aria-label={t.waveformLabel}
+        onPointerDown={onDown}
+        onPointerMove={onMove}
+        onPointerUp={onUp}
+        onPointerCancel={() => (drag.current = null)}
+        onDoubleClick={() => setSel(null)}
+      />
+      {view && (
+        <audio
+          ref={audio}
+          src={convertFileSrc(view.preview)}
+          preload="auto"
+          onLoadedMetadata={onLoaded}
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onEnded={onEnded}
+          onSeeked={() => {
+            if (audio.current && !resume.current) setPos((at.current = audio.current.currentTime));
+          }}
+        />
+      )}
+
+      <div className="row transport">
+        <button className="primary play" onClick={toggle} disabled={!view}>
+          {playing ? t.pause : t.play}
+        </button>
+        <span className="mono">
+          {fmtTime(pos)} / {fmtTime(dur)}
+        </span>
+        <label className="check">
+          <input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} />
+          {t.loopSelection}
+        </label>
+        <span className="muted small-text mono">
+          {t.selection} {sel ? `${fmtTime(sel[0])}–${fmtTime(sel[1])}（${(sel[1] - sel[0]).toFixed(1)} ${t.secUnit}）` : t.noSelection}
+        </span>
+      </div>
+
+      {view && (
+        <div className="chips small-text">
+          <span className="muted">
+            {t.lengthLabel} <span className="mono">{fmtTime(view.duration)}</span>
+            {Math.abs(view.source_duration - view.duration) > 0.05 && `（${t.originalLength(fmtTime(view.source_duration))}）`}
+          </span>
+          {view.peak_db > 0 ? (
+            <span className="chip warn">{t.clipWarn(view.peak_db)}</span>
+          ) : (
+            <span className="muted">{t.samplePeak(view.peak_db)}</span>
+          )}
+          {busy && <span className="muted">{t.rendering}</span>}
+        </div>
+      )}
+
+      <div className="row tools">
+        <button disabled={!hasSel} onClick={() => sel && (commit([...ops, { op: "delete", start: sel[0], end: sel[1] }]), setSel(null))}>
+          {t.deleteSel}
+        </button>
+        <button disabled={!hasSel} onClick={() => sel && commit([...ops, { op: "silence", start: sel[0], end: sel[1] }])}>
+          {t.silenceSel}
+        </button>
+        <span className="field">
+          <label htmlFor="ed-sel-db">{t.selGain}</label>
+          <input id="ed-sel-db" type="number" step="0.5" min={GAIN_MIN} max={GAIN_MAX} value={selDb} onChange={(e) => setSelDb(e.target.value)} />
+          {t.dbUnit}
+          <button
+            disabled={!hasSel || !okGain(selGain)}
+            onClick={() => sel && commit([...ops, { op: "gain", db: selGain, start: sel[0], end: sel[1] }])}
+          >
+            {t.apply}
+          </button>
+        </span>
+      </div>
+      <div className="row tools">
+        <span className="field">
+          <label htmlFor="ed-fi">{t.fadeIn}</label>
+          <input id="ed-fi" type="number" step="0.5" min="0" value={fadeIn} onChange={(e) => setFadeIn(e.target.value)} />
+          {t.secUnit}
+          <button disabled={!ready || !okFade(fi)} onClick={() => commit([...ops, { op: "fade_in", secs: fi }])}>
+            {t.apply}
+          </button>
+        </span>
+        <span className="field">
+          <label htmlFor="ed-fo">{t.fadeOut}</label>
+          <input id="ed-fo" type="number" step="0.5" min="0" value={fadeOut} onChange={(e) => setFadeOut(e.target.value)} />
+          {t.secUnit}
+          <button disabled={!ready || !okFade(fo)} onClick={() => commit([...ops, { op: "fade_out", secs: fo }])}>
+            {t.apply}
+          </button>
+        </span>
+        <span className="field">
+          <label htmlFor="ed-all-db">{t.wholeGain}</label>
+          <input id="ed-all-db" type="number" step="0.5" min={GAIN_MIN} max={GAIN_MAX} value={allDb} onChange={(e) => setAllDb(e.target.value)} />
+          {t.dbUnit}
+          <button
+            disabled={!ready || !okGain(allGain)}
+            onClick={() => commit([...ops, { op: "gain", db: allGain, start: null, end: null }])}
+          >
+            {t.apply}
+          </button>
+        </span>
+      </div>
+
+      <div className="row">
+        <button onClick={undo} disabled={!view || hist.at === 0}>
+          {t.undo}
+        </button>
+        <button onClick={redo} disabled={!view || hist.at >= hist.stack.length - 1}>
+          {t.redo}
+        </button>
+        <button onClick={() => (setSel(null), commit([]))} disabled={!view || ops.length === 0}>
+          {t.resetAll}
+        </button>
+      </div>
+      <div className="chips small-text op-list" aria-live="polite">
+        {ops.length === 0 ? (
+          <span className="muted">{t.noEdits}</span>
+        ) : (
+          ops.map((o, n) => (
+            <span key={n} className="chip op">
+              {n + 1}. {opText(o)}
+            </span>
+          ))
+        )}
+      </div>
+
+      {err && <p className="error small-text">{err}</p>}
+      <p className="muted small-text hint">{t.editHint}</p>
+    </div>
+  );
+}
