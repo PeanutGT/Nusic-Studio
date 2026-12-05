@@ -1271,6 +1271,28 @@ button.ms.on {
   margin: 6px 0 0;
 }
 
+/* AI edit (E5) */
+.ai-edit .field.col {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  margin: 8px 0;
+}
+.ai-edit textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+}
+.ai-edit input[type="range"] {
+  width: min(100%, 320px);
+}
+.ai-edit .row.tools .field {
+  flex-direction: row;
+  align-items: center;
+}
+.ai-source {
+  margin-left: 6px;
 /* Volume automation (E5) */
 .wave-wrap {
   position: relative;

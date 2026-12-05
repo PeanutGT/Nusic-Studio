@@ -1,6 +1,7 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { t } from "./i18n";
+import AiEdit from "./AiEdit";
 import AutomationLane, { cutPoints } from "./Automation";
 import Issues from "./Issues";
 import MasterPanel, { useMaster } from "./Master";
@@ -646,6 +647,13 @@ export default function Editor({
           ))
         )}
       </div>
+
+      <details className="tone-section">
+        <summary>
+          <h4>{t.ai.title}</h4>
+        </summary>
+        <AiEdit take={take} variant={variant} ops={ops} sel={onMasterSide ? null : sel} disabled={!ready} />
+      </details>
 
       <details className="tone-section">
         <summary>

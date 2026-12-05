@@ -2,6 +2,7 @@
 //! layered config and the knob catalog, style / mood / workflow / lexicon libraries,
 //! planning and captions, the job queue and the take library, post-processing and QC.
 
+pub mod aiedit;
 pub mod api;
 pub mod catalog;
 pub mod config;

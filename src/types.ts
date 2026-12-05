@@ -166,6 +166,19 @@ export type Take = {
   checks: { index: number; file: string; qc: Issue[] | null }[];
   exports: TakeExport[];
   picked: number | null;
+  /** Caption sent to ACE-Step. */
+  caption?: string | null;
+  /** Set when the take is an AI edit of another one (E5). */
+  task?: AiTask | null;
+};
+
+/** What an AI edit (E5) was made from: repaint of a range, or cover of the whole variant. */
+export type AiTask = {
+  type: "repaint" | "cover";
+  source: { take: string; variant: number; title: string; edits: number };
+  start?: number;
+  end?: number;
+  strength?: number;
 };
 
 /** One non-destructive edit. Times are seconds on the timeline as it is when the op runs. */
