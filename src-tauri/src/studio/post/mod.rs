@@ -3,6 +3,7 @@
 
 pub mod analyze;
 pub mod audio;
+pub mod automation;
 pub mod dynamics;
 pub mod eq;
 pub mod ops;
