@@ -183,6 +183,8 @@ export type AutoPoint = { t: number; db: number };
 
 /** A saved version of a mix or edit list (E5). */
 export type VersionInfo = { n: number; saved_at: string; label: string; auto: boolean; summary: { tracks?: number; clips?: number; edits?: number } | null };
+/** Tempo, beat grid and key detected in a variant (E5). */
+export type Musical = { bpm: number | null; beat_strength: number | null; beats: number[]; keys: { key: string; r: number }[] };
 
 /** EQ (milestone E4): low cut, low shelf, middle bell, high shelf, high cut. Cuts at 0 Hz are off. */
 export type EqSettings = {
