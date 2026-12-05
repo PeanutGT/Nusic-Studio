@@ -250,6 +250,24 @@ async fn unset_setting(state: State<'_, AppState>, key: String) -> Result<Vec<St
     state.studio.set_config(&state.ws(), &key, None).map_err(err)
 }
 
+/// The effective workspace config and which dotted keys the person changed.
+#[tauri::command]
+async fn get_config(state: State<'_, AppState>) -> Result<Value, EngineError> {
+    state.studio.config_view(&state.ws()).map_err(err)
+}
+
+/// Save a style into the workspace. Returns its id.
+#[tauri::command]
+async fn save_style(state: State<'_, AppState>, style: Value) -> Result<String, EngineError> {
+    state.studio.save_style(&state.ws(), &style).map_err(err)
+}
+
+/// Move the workspace copy of a style to the workspace trash.
+#[tauri::command]
+async fn delete_style(state: State<'_, AppState>, id: String) -> Result<bool, EngineError> {
+    state.studio.delete_style(&state.ws(), &id).map_err(err)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -305,7 +323,10 @@ pub fn run() {
             edit_render,
             knob_table,
             set_setting,
-            unset_setting
+            unset_setting,
+            get_config,
+            save_style,
+            delete_style
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

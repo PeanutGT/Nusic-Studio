@@ -73,3 +73,35 @@ fn overview_lists_everything_the_create_screen_needs() {
     assert_eq!(o["tier_caps"]["max_duration"], 120);
     assert_eq!(o["problems"], json!([]));
 }
+
+#[test]
+fn config_view_lists_only_the_keys_the_person_changed() {
+    let ws = workspace("cfgview");
+    let s = studio();
+    assert_eq!(s.config_view(&ws).unwrap()["user_keys"], json!([]));
+    s.set_config(&ws, "postprocess.loudness_lufs", json!(-14.0).into()).unwrap();
+    let v = s.config_view(&ws).unwrap();
+    assert_eq!(v["user_keys"], json!(["postprocess.loudness_lufs"]));
+    assert_eq!(v["config"]["postprocess"]["loudness_lufs"], -14.0);
+    assert!(v["config"]["postprocess"].get("_doc").is_none());
+}
+
+#[test]
+fn a_saved_style_is_layered_over_the_builtin_and_can_be_trashed() {
+    let ws = workspace("style");
+    let s = studio();
+    let id = s.save_style(&ws, &json!({"id": "lofi", "caption": "lofi, dusty tape", "_source": "builtin"})).unwrap();
+    assert_eq!(id, "lofi");
+    let ov = s.overview(&ws, "low").unwrap();
+    let lofi = ov["styles"].as_array().unwrap().iter().find(|x| x["id"] == "lofi").unwrap().clone();
+    assert_eq!(lofi["caption"], "lofi, dusty tape");
+    assert_eq!(lofi["_source"], "builtin+user");
+
+    let new_id = s.save_style(&ws, &json!({"id": "My Rain!", "name_zh": "雨"})).unwrap();
+    assert_eq!(new_id, "My-Rain");
+    assert!(s.delete_style(&ws, "My-Rain").unwrap());
+    assert!(ws.join("trash/styles-My-Rain.json").is_file());
+    assert!(!s.delete_style(&ws, "My-Rain").unwrap());
+    assert!(s.delete_style(&ws, "../config").is_err());
+    assert!(s.save_style(&ws, &json!("x")).is_err());
+}

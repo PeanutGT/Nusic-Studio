@@ -80,7 +80,12 @@ impl Studio {
         let styles: Vec<Value> = cat
             .styles
             .values()
-            .map(|s| pick(s, &["id", "name", "name_zh", "description_zh", "_source", "bpm", "duration", "loopable", "instruments"]))
+            .map(|s| {
+                pick(s, &[
+                    "id", "name", "name_zh", "description", "description_zh", "_source", "caption", "avoid", "keys", "bpm",
+                    "duration", "loopable", "instruments",
+                ])
+            })
             .collect();
         let moods: Vec<Value> = cat.moods.values().map(|m| pick(m, &["id", "label_zh", "caption", "_source"])).collect();
         let workflows: Vec<Value> = cat.workflows.values().map(|w| pick(w, &["id", "name", "name_zh", "description_zh", "_source"])).collect();
@@ -112,6 +117,30 @@ impl Studio {
     pub fn knob_table(&self, ws: &Path, quality: Option<&str>, tier: &str) -> Result<Value, String> {
         let (cfg, prov) = self.config(ws)?;
         Ok(config::knob_table(&cfg, &prov, &self.knobs(), quality, tier))
+    }
+
+    /// The effective workspace config and the dotted keys the person has overridden.
+    pub fn config_view(&self, ws: &Path) -> Result<Value, String> {
+        let (cfg, prov) = self.config(ws)?;
+        let user: Vec<&String> = prov.iter().filter(|(_, s)| *s == "user").map(|(k, _)| k).collect();
+        Ok(json!({"config": config::strip_docs(&cfg), "user_keys": user}))
+    }
+
+    /// Save a style into `<workspace>/styles` (a built-in with the same id is layered under it).
+    pub fn save_style(&self, ws: &Path, style: &Value) -> Result<String, String> {
+        if !style.is_object() {
+            return Err("a style must be a JSON object".into());
+        }
+        let path = super::catalog::save_user_item(ws, "styles", style)?;
+        Ok(path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())
+    }
+
+    /// Move the workspace copy of a style to `<workspace>/trash`. `false` when there was none.
+    pub fn delete_style(&self, ws: &Path, id: &str) -> Result<bool, String> {
+        if id.is_empty() || id.contains(['/', '\\', '.']) {
+            return Err(format!("bad style id '{id}'"));
+        }
+        super::catalog::delete_user_item(ws, "styles", id).map_err(|e| e.to_string())
     }
 
     /// Write (`Some`) or remove (`None`) a dotted override in `<workspace>/config.json`.
