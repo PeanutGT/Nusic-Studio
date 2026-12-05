@@ -10,6 +10,7 @@
 
 use super::json::{read_json, write_json};
 use super::post::audio::Audio;
+use super::post::automation::{self, Point};
 use super::post::eq::{self, EqSettings};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -32,6 +33,9 @@ pub enum EditOp {
     Gain { db: f64, start: Option<f64>, end: Option<f64> },
     /// Tone (milestone E4): EQ over the whole track as it is at this point of the list.
     Eq(EqSettings),
+    /// Volume automation (milestone E5): a gain envelope over the track as it is at this point
+    /// of the list (times are on that timeline).
+    Volume { points: Vec<Point> },
 }
 
 fn check_range(start: f64, end: f64) -> Result<(), String> {
@@ -64,6 +68,7 @@ pub fn validate(ops: &[EditOp]) -> Result<(), String> {
                 }
             }
             EditOp::Eq(e) => e.validate()?,
+            EditOp::Volume { points } => automation::validate(points)?,
         }
     }
     Ok(())
@@ -118,6 +123,7 @@ pub fn render(src: &Audio, ops: &[EditOp]) -> Result<Audio, String> {
                 frames[s..e.max(s)].iter_mut().for_each(|f| scale(f, g));
             }
             EditOp::Eq(e) => eq::apply_frames(&mut frames, sr, e),
+            EditOp::Volume { points } => automation::apply(&mut frames, sr, points, 0.0),
         }
     }
     if frames.is_empty() {
@@ -337,6 +343,18 @@ mod tests {
         let EditOp::Eq(e) = &op else { panic!("{op:?}") };
         assert_eq!((e.high_db, e.high_hz, e.low_hz, e.preset.as_deref()), (4.0, 3500.0, 200.0, Some("bright")));
         assert_eq!(serde_json::to_value(&op).unwrap()["op"], "eq");
+    }
+
+    #[test]
+    fn volume_automation_runs_on_the_timeline_after_earlier_edits() {
+        let pts = vec![Point { t: 0.0, db: 0.0 }, Point { t: 1.0, db: -60.0 }];
+        // the delete shifts everything left, so the envelope's 1 s is the original 3 s
+        let out = render(&tone(5.0), &[EditOp::Delete { start: 0.0, end: 2.0 }, EditOp::Volume { points: pts }]).unwrap();
+        assert_eq!(out.frames[0][0], 0.5);
+        assert!(out.frames[1500][0].abs() < 0.001);
+        let op: EditOp = serde_json::from_value(serde_json::json!({"op": "volume", "points": [{"t": 0.0, "db": -3.0}]})).unwrap();
+        assert_eq!(op, EditOp::Volume { points: vec![Point { t: 0.0, db: -3.0 }] });
+        assert!(render(&tone(1.0), &[EditOp::Volume { points: vec![] }]).is_err());
     }
 
     #[test]
