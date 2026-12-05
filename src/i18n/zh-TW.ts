@@ -57,7 +57,7 @@ export const zhTW = {
     cut_off: () => "結尾被切斷",
     near_silent: () => "幾乎沒有聲音",
     low_volume: (i: { rms_db?: number }) => `音量太小（${i.rms_db ?? "?"} dB）`,
-    dull: (i: { hf_pct?: number }) => `高頻很少，聽起來發悶（4 kHz 以上 ${i.hf_pct ?? "?"}%）`,
+    dull: (i: { hf_pct?: number }) => `高頻能量偏低（4 kHz 以上 ${i.hf_pct ?? "?"}%）`,
   } as Record<string, (i: { count?: number; end?: number; rms_db?: number; hf_pct?: number }) => string>,
   atTime: (s: number) => `${s.toFixed(1)} 秒`,
   exportTitle: "後製與匯出",
