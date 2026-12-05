@@ -101,6 +101,16 @@ pub fn prepare(cfg: &Value, ws: &Path, spec: &Value, tier: &str, ace_dir: &Path,
         n += 1;
     }
     std::fs::create_dir(&out_dir).map_err(|e| format!("cannot create {}: {e}", out_dir.display()))?;
+    // AI edits (E5): the source audio moves into the take folder; the worker gets its path
+    let mut spec = spec.clone();
+    let task = match super::aiedit::adopt_source(&mut spec, &out_dir) {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&out_dir);
+            return Err(e);
+        }
+    };
+    let spec = &spec;
     write_json(&out_dir.join("spec.json"), spec).map_err(|e| e.to_string())?;
 
     let batch = num(resolved.params.get("batch_size")).unwrap_or(1.0).max(1.0) as usize;
@@ -127,6 +137,10 @@ pub fn prepare(cfg: &Value, ws: &Path, spec: &Value, tier: &str, ace_dir: &Path,
         "out_dir": out_dir.to_string_lossy(),
         "warnings": warnings,
     });
+    let mut request = request;
+    if let Some(t) = task {
+        request["task"] = t;
+    }
     let take_id = out_dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
     Ok(Prepared { take_id, out_dir, title, spec: spec.clone(), resolved, warnings, seeds, request })
 }

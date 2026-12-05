@@ -149,6 +149,30 @@ async fn enqueue(state: State<'_, AppState>, input: PlanInput) -> Result<String,
     state.queue.submit(spec)
 }
 
+/// AI edit (E5): regenerate a section (repaint) or the whole variant in another style (cover).
+/// Renders the variant with its edits as the source, then queues a normal job that makes a new take.
+#[tauri::command]
+async fn enqueue_ai_edit(state: State<'_, AppState>, input: studio::aiedit::AiEditInput) -> Result<String, EngineError> {
+    let take = state.library()?.get(&input.id).ok_or_else(|| err(format!("unknown take '{}'", input.id)))?;
+    let src = variant_path(&take, input.variant)?;
+    let cache = state.edit_cache.clone();
+    let dir = state.ws().join("cache").join("ai-src");
+    let name = format!("{}-{}", chrono::Local::now().format("%Y%m%d-%H%M%S%3f"), input.variant);
+    let spec = tauri::async_runtime::spawn_blocking(move || {
+        let audio = cache.decode(&src)?;
+        let edited = studio::edit::render(&audio, &input.ops)?;
+        studio::aiedit::check(&input, edited.seconds())?;
+        let file = studio::aiedit::write_source(&edited, &dir, &name)?;
+        studio::aiedit::build_spec(&take, &input, edited.seconds(), &file).inspect_err(|_| {
+            let _ = std::fs::remove_file(&file);
+        })
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(|e| EngineError::new("ai_edit", e, ""))?;
+    state.queue.submit(spec)
+}
+
 #[tauri::command]
 fn queue_status(state: State<AppState>) -> QueueView {
     state.queue.view()
@@ -613,6 +637,7 @@ pub fn run() {
             studio_overview,
             plan_track,
             enqueue,
+            enqueue_ai_edit,
             queue_status,
             cancel_job,
             restart_engine,

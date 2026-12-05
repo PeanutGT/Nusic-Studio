@@ -2,13 +2,14 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { t } from "./i18n";
 import AutomationLane, { cutPoints } from "./Automation";
+import AiEdit from "./AiEdit";
 import Issues from "./Issues";
 import MasterPanel, { useMaster } from "./Master";
 import { fmtTime, opText } from "./editText";
 import Stems from "./Stems";
 import ToneEditor from "./Tone";
-import Versions from "./Versions";
 import { errorText, type AutoPoint, type EditOp, type EditView, type EqSettings, type LoudnessPreset, type MasterSel, type Musical, type Take, type TonePreset, type VersionInfo } from "./types";
+import Versions from "./Versions";
 
 const GAIN_MIN = -60;
 const GAIN_MAX = 24;
@@ -653,13 +654,6 @@ export default function Editor({
 
       <details className="tone-section">
         <summary>
-          <h4>{t.stems.title}</h4>
-        </summary>
-        <Stems take={take} variant={variant} ops={ops} disabled={!ready} onDone={onTakesChanged} />
-      </details>
-
-      <details className="tone-section">
-        <summary>
           <h4>{t.versions.title}</h4>
         </summary>
         <Versions
@@ -671,6 +665,20 @@ export default function Editor({
           remove={(n) => invoke("edit_delete_version", { id: take.id, variant, n })}
           summary={(v) => t.versions.editSummary(v.summary?.edits ?? 0)}
         />
+      </details>
+
+      <details className="tone-section">
+        <summary>
+          <h4>{t.ai.title}</h4>
+        </summary>
+        <AiEdit take={take} variant={variant} ops={ops} sel={onMasterSide ? null : sel} disabled={!ready} />
+      </details>
+
+      <details className="tone-section">
+        <summary>
+          <h4>{t.stems.title}</h4>
+        </summary>
+        <Stems take={take} variant={variant} ops={ops} disabled={!ready} onDone={onTakesChanged} />
       </details>
 
       <details className="tone-section" open={toneOpen} onToggle={(e) => setToneOpen(e.currentTarget.open)}>

@@ -1271,21 +1271,6 @@ button.ms.on {
   margin: 6px 0 0;
 }
 
-/* Stem separation (E5) */
-.stems progress {
-  width: min(100%, 360px);
-}
-.stems pre.log {
-  max-height: 160px;
-  overflow: auto;
-  white-space: pre-wrap;
-}
-.ai-source {
-  margin-left: 6px;
-}
-.stems .row.tools .field {
-  flex-direction: row;
-  align-items: center;
 /* Volume automation (E5) */
 .wave-wrap {
   position: relative;
@@ -1384,4 +1369,39 @@ button.ms.on {
 .versions .field.grow input {
   flex: 1;
   width: 100%;
+}
+/* AI edit (E5) */
+.ai-edit .field.col {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  margin: 8px 0;
+}
+.ai-edit textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+}
+.ai-edit input[type="range"] {
+  width: min(100%, 320px);
+}
+.ai-edit .row.tools .field {
+  flex-direction: row;
+  align-items: center;
+/* Stem separation (E5) */
+.stems progress {
+  width: min(100%, 360px);
+}
+.stems pre.log {
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.ai-source {
+  margin-left: 6px;
+}
+.stems .row.tools .field {
+  flex-direction: row;
+  align-items: center;
 }
