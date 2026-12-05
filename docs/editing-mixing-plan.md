@@ -61,6 +61,7 @@
 
 - **分軌**：demucs 4.1.0（htdemucs，可選 htdemucs_ft），做成外掛：`uv pip install --python <ACE-Step 的 Python> --target <引擎資料夾>/stems/site --no-deps demucs julius lameenc sphn`，約 80 MB，沿用 ACE-Step 環境的 PyTorch，不必再裝一份 4 GB 的 PyTorch（`src-tauri/src/studio/stems.rs`、`resources/stems_worker.py`）。來源是套用編輯清單後的版本；結果是一個新作品，四個版本依序是鼓、貝斯、其他、人聲（48 kHz FLAC，經過自動品檢），所以編輯器、混音與匯出都能直接用；可一鍵開一個四軌的新混音。運算「自動」在顯存剩 1.5 GB 以上用 GPU，生成進行中改用 CPU。MSI（RTX 3050 4GB、i5-12450H）實測 120 秒曲子：htdemucs GPU 20.7 秒（多用約 0.9 GB 顯存）、CPU 52.7 秒；htdemucs_ft GPU 34.1 秒。模型第一次使用時從 Hugging Face 下載（htdemucs 84 MB）。
 - **音量自動化**：以點描述的增益包絡線，點與點之間以 dB 直線變化，第一個點之前、最後一個點之後維持該點的值；每點 -60～+12 dB，最多 256 點（`src-tauri/src/studio/post/automation.rs`）。編輯器裡是編輯清單的 `{"op":"volume","points":[...]}`，一律放在清單最後，所以時間就是畫面上波形的時間；之後再刪除區段，點會跟著左移，被刪掉的部分在切點變成階梯。混音裡是每軌的 `tracks[].automation`（混音時間軸），在 EQ 之後、軌道音量與聲相之前，試聽、匯出與 stems 都套用。點一下加點、拖動移動、雙擊或右鍵刪除，放開滑鼠才重算試聽。
+- **BPM／調性偵測**：Rust 端（`src-tauri/src/studio/post/musical.rs`），先把音訊平均降到約 24 kHz。速度＝頻譜通量的起音強度做自相關（50–220 BPM，偏好 120 BPM 附近，用來分辨一倍與兩倍速），拋物線內插到 0.1 BPM；拍點是讓最多起音能量落在該週期上的相位。調性＝65 Hz–2.1 kHz 的 12 音級能量（每格先正規化），和 Krumhansl–Kessler 大小調樣板在 24 個調做皮爾森相關，列最高與次高。分析的是套用編輯清單後的音訊（指令 `music_analyze`），編輯器顯示偵測值、相關係數與生成設定，波形上畫拍點，可勾「選取對齊拍點」。實測：一首要求 72 BPM／C major 的 120 秒生成曲，讀到 71.0 BPM、C Major（r 0.91）。
 
 ## 待決事項
 
