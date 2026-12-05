@@ -61,6 +61,7 @@
 
 - **AI 重畫（repaint）與翻奏（cover）**：編輯器選一段（至少 1 秒）重畫，或整首用新的 caption 翻奏；都是一般的佇列工作，產生新作品，原作品不動（`src-tauri/src/studio/aiedit.rs`、指令 `enqueue_ai_edit`）。來源是套用編輯清單後的版本（不含母帶），先寫成 24-bit WAV，開工時移進新作品資料夾成為 `source.wav`；worker 收到 `task: {type, src_audio, start, end, strength}`，照 ACE-Step 自己 UI 的做法送 `task_type`、`src_audio`、`instruction`（TASK_INSTRUCTIONS）、repaint 的 `repainting_start/end` 與 `chunk_mask_mode="explicit"`、cover 的 `audio_cover_strength`（預設 0.5）。這兩種任務 ACE-Step 不跑語言模型，所以不載入 LM；長度跟來源相同。新作品沿用來源的風格、BPM、調性、品質、生成參數與工作流程，作品庫標示「重畫自／翻奏自」。
 - **音量自動化**：以點描述的增益包絡線，點與點之間以 dB 直線變化，第一個點之前、最後一個點之後維持該點的值；每點 -60～+12 dB，最多 256 點（`src-tauri/src/studio/post/automation.rs`）。編輯器裡是編輯清單的 `{"op":"volume","points":[...]}`，一律放在清單最後，所以時間就是畫面上波形的時間；之後再刪除區段，點會跟著左移，被刪掉的部分在切點變成階梯。混音裡是每軌的 `tracks[].automation`（混音時間軸），在 EQ 之後、軌道音量與聲相之前，試聽、匯出與 stems 都套用。點一下加點、拖動移動、雙擊或右鍵刪除，放開滑鼠才重算試聽。
+- **BPM／調性偵測**：Rust 端（`src-tauri/src/studio/post/musical.rs`），先把音訊平均降到約 24 kHz。速度＝頻譜通量的起音強度做自相關（50–220 BPM，偏好 120 BPM 附近，用來分辨一倍與兩倍速），拋物線內插到 0.1 BPM；拍點是讓最多起音能量落在該週期上的相位。調性＝65 Hz–2.1 kHz 的 12 音級能量（每格先正規化），和 Krumhansl–Kessler 大小調樣板在 24 個調做皮爾森相關，列最高與次高。分析的是套用編輯清單後的音訊（指令 `music_analyze`），編輯器顯示偵測值、相關係數與生成設定，波形上畫拍點，可勾「選取對齊拍點」。實測：一首要求 72 BPM／C major 的 120 秒生成曲，讀到 71.0 BPM、C Major（r 0.91）。
 
 ## 待決事項
 
