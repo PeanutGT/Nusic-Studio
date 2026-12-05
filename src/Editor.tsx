@@ -5,7 +5,7 @@ import Issues from "./Issues";
 import MasterPanel, { useMaster } from "./Master";
 import { fmtTime, opText } from "./editText";
 import ToneEditor from "./Tone";
-import { errorText, type EditOp, type EditView, type EqSettings, type LoudnessPreset, type MasterSel, type Take, type TonePreset } from "./types";
+import { errorText, type EditOp, type EditView, type Musical, type EqSettings, type LoudnessPreset, type MasterSel, type Take, type TonePreset } from "./types";
 
 const GAIN_MIN = -60;
 const GAIN_MAX = 24;
@@ -46,7 +46,7 @@ const withEq = (ops: EditOp[], eq: EqSettings | null): EditOp[] =>
 /** What the waveform and the player show: the edit preview or the master preview. */
 type Shown = { duration: number; peaks: [number, number][]; preview: string };
 
-function draw(c: HTMLCanvasElement, view: Shown, pos: number, sel: Sel | null) {
+function draw(c: HTMLCanvasElement, view: Shown, pos: number, sel: Sel | null, beats: number[]) {
   const dpr = window.devicePixelRatio || 1;
   const w = c.clientWidth;
   const h = c.clientHeight;
@@ -77,6 +77,12 @@ function draw(c: HTMLCanvasElement, view: Shown, pos: number, sel: Sel | null) {
   g.fillStyle = fg;
   g.globalAlpha = 0.12;
   g.fillRect(0, Math.floor(mid), w, 1);
+
+  // beat grid (E5): faint ticks, skipped when beats would be closer than 4 px
+  if (beats.length > 1 && x(beats[1]) - x(beats[0]) >= 4) {
+    g.globalAlpha = 0.1;
+    for (const b of beats) g.fillRect(Math.round(x(b)), 0, 1, h);
+  }
 
   // One column per CSS pixel, min/max over the buckets it covers; the played part is darker.
   const peaks = view.peaks;
@@ -159,6 +165,11 @@ export default function Editor({
 
   const ops = hist.stack[hist.at];
   const eq = eqOf(ops);
+  const [music, setMusic] = useState<Musical | null>(null);
+  const [musicBusy, setMusicBusy] = useState(false);
+  const [grid, setGrid] = useState(true);
+  const [snap, setSnap] = useState(false);
+  const musicReq = useRef(0);
   const [toneOpen, setToneOpen] = useState(false);
   // open the tone panel when an EQ shows up (a preset, a suggested fix, a saved edit list)
   useEffect(() => {
@@ -206,6 +217,29 @@ export default function Editor({
   }, [variant, load]);
 
   useEffect(() => onState(variant, ops), [variant, ops]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Tempo, beats and key of what is being edited (E5); a moment after the edits settle.
+  useEffect(() => {
+    const n = ++musicReq.current;
+    setMusicBusy(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const m = await invoke<Musical>("music_analyze", { id: take.id, variant, ops });
+        if (n === musicReq.current) setMusic(m);
+      } catch {
+        if (n === musicReq.current) setMusic(null);
+      } finally {
+        if (n === musicReq.current) setMusicBusy(false);
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [take.id, variant, ops]);
+  const beats = !onMasterSide && music ? music.beats : [];
+  /** Nearest beat when snapping is on. */
+  const snapTo = (s: number) => {
+    if (!snap || !beats.length) return s;
+    return beats.reduce((best, b) => (Math.abs(b - s) < Math.abs(best - s) ? b : best), beats[0]);
+  };
 
   const commit = (next: EditOp[]) => {
     setHist((h) => ({ stack: [...h.stack.slice(0, h.at + 1), next], at: h.at + 1 }));
@@ -313,8 +347,8 @@ export default function Editor({
     };
   }, []);
   useEffect(() => {
-    if (canvas.current && shown) draw(canvas.current, shown, pos, sel);
-  }, [shown, pos, sel, width, scheme]);
+    if (canvas.current && shown) draw(canvas.current, shown, pos, sel, grid ? beats : []);
+  }, [shown, pos, sel, width, scheme, beats, grid]);
 
   const onLoaded = () => {
     const a = audio.current;
@@ -348,8 +382,9 @@ export default function Editor({
     if (!d) return;
     if (onMasterSide || (!d.moved && Math.abs(e.clientX - d.x0) < 4)) return;
     d.moved = true;
-    const s = toSec(e);
-    setSel([Math.min(d.s0, s), Math.max(d.s0, s)]);
+    const s = snapTo(toSec(e));
+    const s0 = snapTo(d.s0);
+    setSel([Math.min(s0, s), Math.max(s0, s)]);
   };
   const onUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const d = drag.current;
@@ -453,6 +488,33 @@ export default function Editor({
             <span className="muted">{t.samplePeak(view.peak_db)}</span>
           )}
           {busy && <span className="muted">{t.rendering}</span>}
+        </div>
+      )}
+      {view && (
+        <div className="chips small-text music-readout">
+          {musicBusy && !music ? (
+            <span className="muted">{t.musical.detecting}</span>
+          ) : music && (music.bpm != null || music.keys.length) ? (
+            <>
+              {music.bpm != null && <span className="mono">{t.musical.bpm(music.bpm, music.beat_strength)}</span>}
+              {music.keys[0] && <span className="mono">{t.musical.key(music.keys[0].key, music.keys[0].r, music.keys[1])}</span>}
+            </>
+          ) : (
+            <span className="muted">{t.musical.none}</span>
+          )}
+          <span className="muted">{t.musical.spec(take.bpm, take.key)}</span>
+          {!!music?.beats.length && (
+            <>
+              <label className="check">
+                <input type="checkbox" checked={grid} onChange={(e) => setGrid(e.target.checked)} />
+                {t.musical.grid}
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={snap} onChange={(e) => setSnap(e.target.checked)} />
+                {t.musical.snap}
+              </label>
+            </>
+          )}
         </div>
       )}
 
