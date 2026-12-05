@@ -163,22 +163,24 @@ export type Take = {
   variants: number;
   dir: string;
   files: string[];
-  checks: { index: number; file: string; qc: Issue[] | null }[];
+  checks: { index: number; file: string; qc: Issue[] | null; stem?: string | null }[];
   exports: TakeExport[];
   picked: number | null;
   /** Caption sent to ACE-Step. */
   caption?: string | null;
-  /** Set when the take is an AI edit of another one (E5). */
+  /** Set when the take was made from another one (E5: AI edit or stems). */
   task?: AiTask | null;
 };
 
-/** What an AI edit (E5) was made from: repaint of a range, or cover of the whole variant. */
+/** What a take was made from (E5): repaint of a range, cover of a variant, or its stems. */
 export type AiTask = {
-  type: "repaint" | "cover";
+  type: "repaint" | "cover" | "stems";
   source: { take: string; variant: number; title: string; edits: number };
   start?: number;
   end?: number;
   strength?: number;
+  model?: string;
+  device?: string;
 };
 
 /** One non-destructive edit. Times are seconds on the timeline as it is when the op runs. */
@@ -194,10 +196,26 @@ export type EditOp =
 /** A volume-automation point (E5): seconds on the timeline it runs on, level in dB (-60 .. +12). */
 export type AutoPoint = { t: number; db: number };
 
-/** A saved version of a mix or edit list (E5). */
-export type VersionInfo = { n: number; saved_at: string; label: string; auto: boolean; summary: { tracks?: number; clips?: number; edits?: number } | null };
 /** Tempo, beat grid and key detected in a variant (E5). */
 export type Musical = { bpm: number | null; beat_strength: number | null; beats: number[]; keys: { key: string; r: number }[] };
+
+/** A saved version of a mix or edit list (E5). */
+export type VersionInfo = { n: number; saved_at: string; label: string; auto: boolean; summary: { tracks?: number; clips?: number; edits?: number } | null };
+
+/** Stem separation state (E5). */
+export type StemsStatus = {
+  state: "idle" | "installing" | "running" | "done" | "failed" | "cancelled";
+  installed: boolean;
+  phase: string;
+  pct: number;
+  source: string | null;
+  take_id: string | null;
+  device: string | null;
+  model: string | null;
+  elapsed_s: number | null;
+  error: string | null;
+  log: string[];
+};
 
 /** EQ (milestone E4): low cut, low shelf, middle bell, high shelf, high cut. Cuts at 0 Hz are off. */
 export type EqSettings = {

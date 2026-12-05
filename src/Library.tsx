@@ -168,13 +168,14 @@ export default function Library({
                   .filter(Boolean)
                   .join(" · ")}
               </span>
-              {k.task && (
+              {(k.task?.type === "repaint" || k.task?.type === "cover") && (
                 <span className="chip small-text ai-source">
                   {k.task.type === "repaint"
                     ? t.ai.fromRepaint(k.task.source.title, k.task.source.variant, fmtTime(k.task.start ?? 0), fmtTime(k.task.end ?? 0))
                     : t.ai.fromCover(k.task.source.title, k.task.source.variant, k.task.strength ?? 0.5)}
                 </span>
               )}
+              {k.task?.type === "stems" && <span className="chip small-text ai-source">{t.stems.from(k.task.source.title, k.task.source.variant)}</span>}
             </div>
             <code className="small-text">{k.dir}</code>
             <ul className="variants small-text">
@@ -211,6 +212,7 @@ export default function Library({
                 }
                 onClose={() => toggle(k.id)}
                 onState={(variant, ops) => setEditing({ id: k.id, variant, ops })}
+                onTakesChanged={onChanged}
               />
             )}
             <Export
