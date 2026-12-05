@@ -7,7 +7,7 @@
 //! The engine never touches take folders: the queue (`studio::queue`) finishes or discards them.
 
 pub mod gpu;
-mod job;
+pub(crate) mod job;
 pub mod protocol;
 pub mod python;
 

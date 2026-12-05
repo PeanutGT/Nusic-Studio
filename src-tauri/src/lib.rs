@@ -1,6 +1,7 @@
 pub mod studio;
 pub mod engine;
 pub mod settings;
+pub mod setup;
 
 use engine::{Engine, EngineError, EngineStatus, Launch, gpu};
 use serde_json::Value;
@@ -37,6 +38,8 @@ struct AppState {
     settings: Arc<Mutex<Settings>>,
     settings_path: PathBuf,
     worker_script: PathBuf,
+    setup: setup::Setup,
+    setup_layout: setup::Layout,
 }
 
 fn lock_settings(s: &Mutex<Settings>) -> Settings {
@@ -268,9 +271,69 @@ async fn delete_style(state: State<'_, AppState>, id: String) -> Result<bool, En
     state.studio.delete_style(&state.ws(), &id).map_err(err)
 }
 
+/// Facts for the first-run wizard: GPU, ACE-Step folders found, whether the engine is ready.
+#[tauri::command]
+async fn setup_check(state: State<'_, AppState>) -> Result<Value, EngineError> {
+    let s = state.settings();
+    let check = setup::check(&state.setup_layout);
+    let current = (!s.ace_step_dir.trim().is_empty()).then(|| inspect_folder(&state, s.ace_step_dir.trim(), &s.workspace_dir));
+    Ok(serde_json::json!({
+        "check": check,
+        "engine_ready": launch_for(&s, &state.worker_script).is_ok(),
+        "settings": s,
+        "current": current,
+    }))
+}
+
+fn inspect_folder(state: &AppState, dir: &str, ws: &str) -> setup::FolderInfo {
+    let dir = PathBuf::from(dir);
+    let (cfg, _) = state.studio.config(Path::new(ws)).unwrap_or_default();
+    let needed = setup::needed_models(&cfg, &current_tier(&cfg));
+    setup::inspect(&dir, &studio::pipeline::checkpoints_dir(&cfg, &dir), &needed)
+}
+
+/// What an ACE-Step folder already has (for a folder the person typed or picked).
+#[tauri::command]
+async fn setup_inspect(state: State<'_, AppState>, dir: String, workspace_dir: String) -> Result<setup::FolderInfo, EngineError> {
+    Ok(inspect_folder(&state, &dir, &workspace_dir))
+}
+
+/// Start (or resume) installing / completing ACE-Step. Progress arrives as `setup-status` events.
+#[tauri::command]
+async fn setup_start(state: State<'_, AppState>, request: setup::SetupRequest) -> Result<(), EngineError> {
+    let ws = PathBuf::from(request.workspace_dir.trim());
+    if request.workspace_dir.trim().is_empty() {
+        return Err(EngineError::new("workspace_unset", "no workspace folder given", ""));
+    }
+    let (cfg, _) = state.studio.config(&ws).map_err(err)?;
+    let needed = setup::needed_models(&cfg, &current_tier(&cfg));
+    let ckpt_dir = studio::pipeline::checkpoints_dir(&cfg, Path::new(request.ace_dir.trim()));
+    let (settings, path) = (state.settings.clone(), state.settings_path.clone());
+    let on_success = Box::new(move |r: &setup::SetupRequest| {
+        let mut s = lock_settings(&settings);
+        s.ace_step_dir = r.ace_dir.trim().to_string();
+        s.workspace_dir = r.workspace_dir.trim().to_string();
+        settings::save(&path, &s).map_err(|e| format!("cannot save settings: {e}"))?;
+        *settings.lock().unwrap_or_else(|e| e.into_inner()) = s;
+        Ok(())
+    });
+    state.setup.start(setup::Job { request, layout: state.setup_layout.clone(), ckpt_dir, needed, on_success })
+}
+
+#[tauri::command]
+fn setup_status(state: State<AppState>) -> setup::SetupView {
+    state.setup.view()
+}
+
+#[tauri::command]
+fn setup_cancel(state: State<AppState>) -> bool {
+    state.setup.cancel()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let settings_path = app.path().app_config_dir()?.join("settings.json");
             let resources = app.path().resource_dir()?.join("resources");
@@ -296,9 +359,14 @@ pub fn run() {
             let queue = Queue::new(engine.clone(), env, move |view: QueueView| {
                 let _ = handle.emit("queue-status", view);
             });
+            let handle = app.handle().clone();
+            let setup = setup::Setup::new(Arc::new(setup::RealHost), move |view: setup::SetupView| {
+                let _ = handle.emit("setup-status", view);
+            });
+            let setup_layout = setup::Layout { root: app.path().app_local_data_dir()?.join("engine") };
             let preview_dir = app.path().app_cache_dir()?.join("preview");
             let _ = std::fs::remove_dir_all(&preview_dir); // previews are throwaway; start clean
-            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script });
+            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script, setup, setup_layout });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -326,7 +394,12 @@ pub fn run() {
             unset_setting,
             get_config,
             save_style,
-            delete_style
+            delete_style,
+            setup_check,
+            setup_inspect,
+            setup_start,
+            setup_status,
+            setup_cancel
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
@@ -334,6 +407,8 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 // Free the GPU: never leave a Python worker behind after the window closes.
                 app.state::<AppState>().engine.shutdown();
+                // Stop a running install too (its downloads resume next time).
+                app.state::<AppState>().setup.cancel();
             }
         });
 }

@@ -10,7 +10,7 @@ const dig = (o: unknown, key: string): unknown =>
   key.split(".").reduce<unknown>((x, k) => (x && typeof x === "object" ? (x as Record<string, unknown>)[k] : undefined), o);
 
 /** Engine folder, workspace, restart and log (app settings, not the workspace config). */
-function EngineSection({ onSaved }: { onSaved: () => void }) {
+function EngineSection({ onSaved, onOpenSetup }: { onSaved: () => void; onOpenSetup: () => void }) {
   const [s, setS] = useState<AppSettings>({ ace_step_dir: "", workspace_dir: "" });
   const [note, setNote] = useState("");
   const [log, setLog] = useState<string[] | null>(null);
@@ -44,6 +44,7 @@ function EngineSection({ onSaved }: { onSaved: () => void }) {
           {t.save}
         </button>
         <button onClick={restart}>{t.restartEngine}</button>
+        <button onClick={onOpenSetup}>{t.setup.reopen}</button>
         {note && <span className="muted small-text">{note}</span>}
       </div>
       <details onToggle={(e) => (e.currentTarget.open ? loadLog() : undefined)}>
@@ -495,10 +496,10 @@ function StyleSection({ overview, onSaved }: { overview: Overview; onSaved: () =
 }
 
 /** Engine folders first (they work even when the workspace config cannot be read), then the workspace settings. */
-export default function Settings({ overview, onChanged }: { overview: Overview | null; onChanged: () => void }) {
+export default function Settings({ overview, onChanged, onOpenSetup }: { overview: Overview | null; onChanged: () => void; onOpenSetup: () => void }) {
   return (
     <div className="settings">
-      <EngineSection onSaved={onChanged} />
+      <EngineSection onSaved={onChanged} onOpenSetup={onOpenSetup} />
       {overview && (
         <>
           <CommonSection overview={overview} onSaved={onChanged} />
