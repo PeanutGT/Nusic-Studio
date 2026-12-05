@@ -23,9 +23,9 @@ body {
 }
 
 .shell {
-  max-width: 720px;
+  max-width: 1040px;
   margin: 0 auto;
-  padding: 24px;
+  padding: 20px 24px 140px; /* room for the queue dock */
 }
 
 h1 {
@@ -339,4 +339,434 @@ button.link {
 
 .take-actions {
   margin: 4px 0 0;
+}
+
+/* ---------------------------------------------------------------- A4: header, tabs, engine readout */
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 10px 24px;
+  background: color-mix(in srgb, var(--bg) 92%, var(--fg));
+  border-bottom: 1px solid color-mix(in srgb, var(--fg) 12%, transparent);
+}
+.brand {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+.brand strong {
+  font-size: 1.15rem;
+  letter-spacing: -0.01em;
+}
+.topbar nav {
+  display: flex;
+  gap: 4px;
+}
+button.tab {
+  border: 0;
+  background: transparent;
+  padding: 6px 14px;
+  border-radius: 999px;
+  color: var(--muted);
+}
+button.tab.on {
+  background: var(--fg);
+  color: var(--bg);
+}
+.tab .count {
+  margin-left: 6px;
+  font-size: 0.75rem;
+  opacity: 0.7;
+}
+.engine-readout {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.vram {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.bar.mini {
+  display: inline-block;
+  width: 56px;
+  height: 5px;
+  margin: 0;
+}
+.bar.mini > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.led {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--fg) 25%, transparent);
+}
+.led.on {
+  background: #3f9b5a;
+}
+.led.busy {
+  background: var(--accent);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.led.err {
+  background: #c0392b;
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .led.busy {
+    animation: none;
+  }
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.banner {
+  border-left: 3px solid #c0392b;
+  padding: 8px 14px;
+  margin-bottom: 16px;
+  background: color-mix(in srgb, #c0392b 8%, transparent);
+}
+.banner ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+button.quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+button.danger {
+  border-color: #c0392b;
+  color: #c0392b;
+}
+.right {
+  text-align: right;
+}
+.nowrap {
+  white-space: nowrap;
+}
+.note {
+  color: var(--accent);
+}
+.grow {
+  flex: 1;
+}
+
+/* ---------------------------------------------------------------- create page */
+.create {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.create > .card {
+  margin-bottom: 0;
+}
+.sendout-card {
+  position: sticky;
+  top: 72px;
+}
+@media (max-width: 860px) {
+  .create {
+    grid-template-columns: 1fr;
+  }
+  .sendout-card {
+    position: static;
+  }
+}
+.hint-line {
+  margin: -4px 0 10px;
+}
+details {
+  margin: 10px 0;
+}
+details > summary {
+  cursor: pointer;
+  padding: 4px 0;
+}
+.grid2,
+.grid3 {
+  display: grid;
+  gap: 0 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.grid3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@media (max-width: 560px) {
+  .grid2,
+  .grid3 {
+    grid-template-columns: 1fr;
+  }
+}
+.knob-group {
+  border: 0;
+  border-top: 1px solid color-mix(in srgb, var(--fg) 12%, transparent);
+  padding: 8px 0 0;
+  margin: 8px 0;
+}
+.knob-group legend {
+  padding-right: 8px;
+  font-size: 0.9rem;
+}
+.knob-field label {
+  display: block;
+  margin-bottom: 4px;
+}
+.knob-field p {
+  margin: 2px 0 10px;
+}
+.knob-field input,
+.knob-field select {
+  width: 100%;
+  box-sizing: border-box;
+}
+.chip.ichip.use {
+  border-color: #3f9b5a;
+  color: #3f9b5a;
+}
+.chip.ichip.avoid {
+  border-style: dashed;
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.sendout h3 {
+  margin-top: 0;
+}
+.tagrow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: baseline;
+  margin-bottom: 6px;
+}
+.tagrow .src {
+  flex: 0 0 100%;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.tag {
+  font-size: 0.82rem;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 7%, transparent);
+}
+.tag.yours {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  color: var(--accent);
+}
+.readouts {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 8px;
+  margin: 12px 0 6px;
+}
+.readouts div {
+  display: flex;
+  flex-direction: column;
+}
+.readouts dt {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+.readouts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.caption-edit textarea {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.85rem;
+}
+.actions {
+  margin-top: 12px;
+}
+
+/* ---------------------------------------------------------------- queue dock */
+.dock {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 5;
+  background: color-mix(in srgb, var(--bg) 88%, var(--fg));
+  border-top: 1px solid color-mix(in srgb, var(--fg) 15%, transparent);
+}
+.dock-in {
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 10px 24px;
+  display: flex;
+  gap: 20px;
+  align-items: center;
+}
+.dock .now {
+  flex: 1;
+  min-width: 0;
+}
+.now-top {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+}
+.now-top strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  list-style: none;
+  padding: 0;
+  margin: 6px 0;
+  font-size: 0.82rem;
+}
+.steps li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.steps li[data-state="current"] {
+  color: var(--fg);
+  font-weight: 600;
+}
+.dock .bar.progress {
+  margin: 0;
+}
+.dock-warn {
+  margin: 4px 0 0;
+  color: var(--accent);
+}
+.dock .side {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+  max-width: 50%;
+}
+.chipq {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--fg) 18%, transparent);
+  background: var(--bg);
+}
+.chipq button {
+  border: 0;
+  padding: 0 2px;
+  background: transparent;
+}
+.dock-problem {
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 0 24px 10px;
+  color: #c0392b;
+}
+
+/* ---------------------------------------------------------------- library */
+button.star {
+  border: 0;
+  background: transparent;
+  padding: 0 2px;
+  font-size: 1.05rem;
+  color: var(--accent);
+}
+.takes li.focused {
+  border-left: 3px solid var(--accent);
+  padding-left: 10px;
+}
+
+/* ---------------------------------------------------------------- settings */
+.settings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 16px;
+  align-items: start;
+}
+.settings > .card:last-child {
+  grid-column: 1 / -1;
+}
+@media (max-width: 860px) {
+  .settings {
+    grid-template-columns: 1fr;
+  }
+}
+.table-wrap {
+  overflow-x: auto;
+}
+table.plain,
+table.knobs {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.88rem;
+}
+table.plain th,
+table.plain td,
+table.knobs th,
+table.knobs td {
+  text-align: left;
+  vertical-align: top;
+  padding: 6px 8px;
+  border-bottom: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
+}
+table.plain td.right {
+  text-align: right;
+}
+table.knobs th {
+  color: var(--muted);
+  font-weight: 400;
+}
+table.knobs td:first-child {
+  width: 45%;
+}
+tr.current td {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.knob-edit {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.knob-edit input {
+  width: 8em;
+}
+.style-editor {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--fg) 12%, transparent);
 }

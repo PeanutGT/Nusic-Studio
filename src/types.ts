@@ -6,16 +6,26 @@ export type Style = {
   id: string;
   name: string;
   name_zh: string | null;
+  description: string | null;
   description_zh: string | null;
+  /** builtin, user or builtin+user */
+  _source: string | null;
+  caption: string | null;
+  avoid: string | null;
+  keys: string[] | null;
+  bpm: number | number[] | null;
   loopable: boolean | null;
-  duration: { default?: number; max?: number } | null;
+  duration: { min?: number; default?: number; max?: number } | null;
+  instruments: { suggest?: string[]; avoid?: string[] } | null;
 };
-export type Mood = { id: string; label_zh: string | null };
+export type Mood = { id: string; label_zh: string | null; caption: string | null };
 export type Instrument = { id: string; label: string };
+export type Workflow = { id: string; name_zh: string | null; name: string | null; description_zh: string | null };
 export type Overview = {
   styles: Style[];
   moods: Mood[];
-  workflows: { id: string; name_zh: string | null; name: string | null }[];
+  workflows: Workflow[];
+  default_workflow: string;
   instruments: Instrument[];
   presets: Record<string, Record<string, unknown>>;
   loudness_presets: LoudnessPreset[];
@@ -29,10 +39,20 @@ export type PlanInput = {
   style: string;
   description: string;
   moods: string[];
+  title?: string;
+  workflow?: string;
   quality?: string;
   duration?: number;
+  bpm?: number;
+  key?: string;
+  variants?: number;
   seed?: number;
   caption_extra?: string;
+  caption_override?: string;
+  /** Present = the person's own instrumentation; absent = the style's. */
+  instruments?: string[];
+  avoid_instruments?: string[];
+  engine_params?: Record<string, KnobValue>;
 };
 export type Params = Record<string, string | number | boolean | null>;
 export type Spec = {
@@ -43,15 +63,62 @@ export type Spec = {
   duration: number;
   quality: string | null;
   warnings: string[];
-  instruments: { use: string[]; avoid: string[] };
+  variants: number;
+  caption_parts: Partial<Record<CaptionPart, string[]>>;
+  instruments: { mode: "custom" | "style"; use: string[]; avoid: string[] };
+  engine_params?: Record<string, KnobValue>;
 };
-export type Plan = { spec: Spec; params: Params; tier: string; quality: string; warnings: string[] };
+export type CaptionPart = "override" | "description" | "extra" | "instruments" | "moods" | "style";
+export type Plan = {
+  spec: Spec;
+  params: Params;
+  /** Which layer each parameter came from (generation, tier:x, preset:x, engine_overrides, request). */
+  sources: Record<string, string>;
+  tier: string;
+  quality: string;
+  warnings: string[];
+};
+
+export type KnobValue = string | number | boolean | null;
+export type Knob = {
+  key: string;
+  group: string;
+  type: "int" | "float" | "bool" | "choice" | "string";
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  choices?: (string | null)[];
+  label: string;
+  help: string;
+  layer?: "tier";
+  per_request?: boolean;
+  value: KnobValue;
+  source: string | null;
+  path: string | null;
+  from_user: boolean;
+  adjusted_from: KnobValue;
+  user_paths: string[];
+};
+export type KnobTable = {
+  quality: string;
+  tier: string;
+  groups: Record<string, string>;
+  knobs: Knob[];
+  warnings: string[];
+  presets: Record<string, Record<string, KnobValue>>;
+  tiers: Record<string, Record<string, KnobValue>>;
+  engine_overrides: Record<string, KnobValue>;
+  not_passed: { key: string; label: string }[];
+};
+export type ConfigView = { config: Record<string, unknown>; user_keys: string[] };
 
 export type QueueJob = {
   id: string;
   title: string;
   status: "queued" | "running" | "done" | "failed" | "cancelled";
   spec: { caption?: string; style?: string; duration?: number };
+  created: string;
   phase: string;
   pct: number;
   warnings: string[];
@@ -89,6 +156,9 @@ export type Take = {
   duration: number | null;
   bpm: number | null;
   key: string | null;
+  moods: string[];
+  favorite: boolean;
+  rating: number;
   variants: number;
   dir: string;
   files: string[];
