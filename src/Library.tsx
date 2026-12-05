@@ -4,7 +4,7 @@ import Editor from "./Editor";
 import { t } from "./i18n";
 import Issues from "./Issues";
 import { masterLabel } from "./Master";
-import { errorText, type EditOp, type LoudnessPreset, type MasterSel, type Take } from "./types";
+import { errorText, type EditOp, type LoudnessPreset, type TonePreset, type MasterSel, type Take } from "./types";
 
 type Editing = { id: string; variant: number; ops: EditOp[] };
 
@@ -86,12 +86,14 @@ function Export({
 export default function Library({
   takes,
   presets,
+  tones,
   focus,
   onTrash,
   onChanged,
 }: {
   takes: Take[];
   presets: LoudnessPreset[];
+  tones: TonePreset[];
   /** A take to open and scroll to (from the queue dock). */
   focus: { id: string } | null;
   onTrash: (id: string) => void;
@@ -194,6 +196,7 @@ export default function Library({
                 key={k.id}
                 take={k}
                 presets={presets}
+                tones={tones}
                 master={masters[k.id] ?? null}
                 onMaster={(m) =>
                   setMasters(({ [k.id]: _, ...rest }) => (m ? { ...rest, [k.id]: m } : rest))

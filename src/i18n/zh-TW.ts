@@ -139,6 +139,7 @@ export const zhTW = {
       silence: (f: { at: number; end: number }) => `${f.at.toFixed(1)}–${f.end.toFixed(1)} 秒靜音 ${(f.end - f.at).toFixed(1)} 秒`,
       cut_off: () => "結尾最後 0.1 秒仍在全音量",
       tail_silence: (f: { at: number; end: number }) => `結尾靜音超過 3 秒（${f.at.toFixed(1)} 秒後）`,
+      dull: () => "4 kHz 以上能量低於 1%",
     } as Record<string, (f: { at: number; end: number }) => string>,
   },
   opText: {
@@ -148,6 +149,29 @@ export const zhTW = {
     fade_out: (s: number) => `淡出 ${s} 秒`,
     gainRange: (db: string, a: string, b: string) => `音量 ${db} dB ${a}–${b}`,
     gainAll: (db: string) => `整體音量 ${db} dB`,
+    eq: (summary: string) => `EQ（${summary}）`,
+  },
+  tone: {
+    title: "音色（EQ）",
+    presets: "音色預設",
+    off: "不套用",
+    custom: "自訂",
+    flat: "平直",
+    lowCut: "低切",
+    low: "低頻",
+    mid: "中頻",
+    high: "高頻",
+    highCut: "高切",
+    cutOff: "關",
+    db: (db: number) => `${db > 0 ? "+" : db < 0 ? "−" : ""}${Math.abs(db).toFixed(1)} dB`,
+    freqOf: (band: string) => `${band}頻率（Hz）`,
+    curveLabel: "EQ 頻率響應曲線，20 Hz 到 20 kHz",
+    hf: (now: number | null, src: number | null) =>
+      `4 kHz 以上能量 ${now == null ? "?" : now.toFixed(2)}%（原檔 ${src == null ? "?" : src.toFixed(2)}%，品檢門檻 1%）`,
+    hint: "滑桿放開後重新算試聽；雙擊滑桿歸零。EQ 套用在整首，和其他編輯一樣可復原。",
+    trackTitle: (name: string) => `軌道 EQ：${name}`,
+    trackHint: "EQ 在軌道音量與聲相之前，混音試聽、匯出與 stems 都會套用。",
+    trackOn: "這軌有 EQ",
   },
 
 

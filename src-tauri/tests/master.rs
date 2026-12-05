@@ -134,6 +134,42 @@ fn findings_come_with_fixes_that_clear_them() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The app's own config, with the E4 tone presets.
+fn app_cfg() -> Value {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/defaults/config.json");
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()
+}
+
+#[test]
+fn a_dull_track_is_offered_the_bright_preset_and_it_clears_the_check() {
+    // 300 Hz with a faint 5 kHz partial: about 0.7 % of the energy above 4 kHz
+    let sr = 48000;
+    let frames = (0..12 * sr)
+        .map(|i| {
+            let t = i as f64 / sr as f64;
+            let v = (0.3 * (t * 300.0 * std::f64::consts::TAU).sin() + 0.025 * (t * 5000.0 * std::f64::consts::TAU).sin()) as f32;
+            [v, v]
+        })
+        .collect();
+    let src = audio::Audio { sr: sr as u32, frames };
+    let dir = temp("dull");
+    let mut take = json!({"id": "t1", "title": "Dull", "dir": dir.to_string_lossy(), "spec": {"workflow": "plain"}, "variants": [], "annotations": {}});
+    take["spec"]["loopable"] = json!(true); // a steady tone ends at full level: keep cut_off out of this test
+    let wfs = json!({"plain": {"stages": [{"id": "postprocess", "steps": [{"op": "loudnorm"}, {"op": "export"}]}]}});
+    let wfs = wfs.as_object().unwrap().clone();
+    let cfg = app_cfg();
+    let input = MasterInput { variant: 1, ..Default::default() };
+    let v = master::master_view(&src, &take, &cfg, &wfs, &input, (&dir, "dull", 1)).unwrap();
+    let fix = v.fixes.iter().find(|f| f.code == "dull").unwrap_or_else(|| panic!("{:?} / {:?}", v.after.issues, v.fixes));
+    let EditOp::Eq(e) = &fix.ops[0] else { panic!("{:?}", fix.ops) };
+    assert_eq!(e.preset.as_deref(), Some("bright"));
+
+    let fixed = MasterInput { variant: 1, ops: fix.ops.clone(), ..Default::default() };
+    let v2 = master::master_view(&src, &take, &cfg, &wfs, &fixed, (&dir, "dull", 2)).unwrap();
+    assert!(!v2.after.issues.iter().any(|i| i["code"] == "dull"), "{:?}", v2.after.issues);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Timing of a 4-minute master preview: `cargo test --release --test master -- --ignored --nocapture`.
 #[test]
 #[ignore]

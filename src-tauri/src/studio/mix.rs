@@ -2,7 +2,8 @@
 //!
 //! A mix is 1–8 tracks of clips. A clip plays part of one take variant (with that variant's saved
 //! E1 edits) at a place on the timeline, with its own gain and fades. Clips that overlap on the
-//! same track crossfade over the overlap. Each track has a gain, a balance (pan), mute and solo.
+//! same track crossfade over the overlap. Each track has a gain, a balance (pan), mute, solo and
+//! an optional EQ (milestone E4).
 //! An optional master (E2's loudness preset and style) runs over the sum.
 //!
 //! Preview and export both come from `render_mix`, so what you hear is what gets written.
@@ -14,6 +15,7 @@ use super::json::{read_json, write_json};
 use super::pipeline::slugify;
 use super::post::analyze;
 use super::post::audio::{self, Audio, Tags};
+use super::post::eq::{self, EqSettings};
 use super::post::ops::{self, MasterStats};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -60,6 +62,9 @@ pub struct Track {
     pub mute: bool,
     #[serde(default)]
     pub solo: bool,
+    /// Tone of the whole track, before its gain and balance (E4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eq: Option<EqSettings>,
     #[serde(default)]
     pub clips: Vec<Clip>,
 }
@@ -99,6 +104,9 @@ pub fn validate(m: &Mix) -> Result<(), String> {
         }
         if !finite_in(t.pan, -1.0, 1.0) {
             return Err(format!("track {n}: pan {} is outside -1..1", t.pan));
+        }
+        if let Some(e) = &t.eq {
+            e.validate().map_err(|e| format!("track {n}: {e}"))?;
         }
         if t.clips.len() > MAX_CLIPS_PER_TRACK {
             return Err(format!("track {n}: too many clips ({}, at most {MAX_CLIPS_PER_TRACK})", t.clips.len()));
@@ -236,14 +244,31 @@ pub fn mix_len(m: &Mix, srcs: &Sources, sr: u32) -> usize {
         .unwrap_or(0)
 }
 
-/// Add one track (clip gains, fades, crossfades, track gain and balance) into `out`.
+/// Add one track (clip gains, fades, crossfades, EQ, track gain and balance) into `out`.
 pub fn add_track(out: &mut [[f32; 2]], t: &Track, srcs: &Sources, sr: u32) {
     let (bl, br) = balance(t.pan);
     let tg = db(t.gain_db);
+    let Some(e) = t.eq.as_ref().filter(|e| e.is_active()) else {
+        add_clips(out, t, srcs, sr, (tg * bl, tg * br));
+        return;
+    };
+    // The EQ runs over the whole track (its filters carry over clip edges), then gain and balance.
+    let mut track = vec![[0.0f32; 2]; out.len()];
+    add_clips(&mut track, t, srcs, sr, (1.0, 1.0));
+    eq::apply_frames(&mut track, sr, e);
+    let (gl, gr) = (tg * bl, tg * br);
+    for (o, s) in out.iter_mut().zip(&track) {
+        o[0] += s[0] * gl;
+        o[1] += s[1] * gr;
+    }
+}
+
+/// Add the clips of one track (clip gains, fades, crossfades) into `out`, scaled by `(left, right)`.
+fn add_clips(out: &mut [[f32; 2]], t: &Track, srcs: &Sources, sr: u32, (left, right): (f32, f32)) {
     for (c, p) in t.clips.iter().zip(place(t, sr, &src_lens(t, srcs))) {
         let (Some(p), Some(src)) = (p, srcs.get(&(c.take.clone(), c.variant))) else { continue };
-        let g = tg * db(c.gain_db);
-        let (gl, gr) = (g * bl, g * br);
+        let g = db(c.gain_db);
+        let (gl, gr) = (g * left, g * right);
         let end = (p.at + p.len).min(out.len());
         for (k, o) in out[p.at.min(end)..end].iter_mut().enumerate() {
             let s = src.frames[p.from + k];
@@ -617,7 +642,7 @@ mod tests {
     }
 
     fn track(clips: Vec<Clip>) -> Track {
-        Track { name: String::new(), gain_db: 0.0, pan: 0.0, mute: false, solo: false, clips }
+        Track { name: String::new(), gain_db: 0.0, pan: 0.0, mute: false, solo: false, eq: None, clips }
     }
 
     fn mix(tracks: Vec<Track>) -> Mix {
@@ -663,6 +688,23 @@ mod tests {
         assert!((f[1] - 0.125).abs() < 1e-4, "right keeps unity: {f:?}");
         assert_eq!(balance(0.0), (1.0, 1.0));
         assert_eq!(balance(-1.0), (1.0, 0.0));
+    }
+
+    #[test]
+    fn track_eq_shapes_only_its_own_track_and_is_checked() {
+        let s = srcs(&[("a", dc(2.0, 0.5)), ("b", dc(2.0, 0.25))]);
+        let mut m = mix(vec![track(vec![clip("a", 0.0)]), track(vec![clip("b", 0.0)])]);
+        // a low cut removes track 1's constant level; track 2 still plays
+        m.tracks[0].eq = Some(EqSettings { low_cut_hz: 40.0, ..Default::default() });
+        m.tracks[0].gain_db = 6.0;
+        let out = render_sum(&m, &s).unwrap();
+        assert!((out.frames[1900][0] - 0.25).abs() < 0.01, "{:?}", out.frames[1900]);
+        m.tracks[0].eq = Some(EqSettings::default());
+        assert!((render_sum(&m, &s).unwrap().frames[1900][0] - (0.5 * 1.9953 + 0.25)).abs() < 1e-3, "a flat EQ is skipped");
+        m.tracks[0].eq = Some(EqSettings { mid_db: 30.0, ..Default::default() });
+        assert!(validate(&m).is_err());
+        let saved = serde_json::to_value(mix(vec![track(vec![])])).unwrap();
+        assert!(saved["tracks"][0].get("eq").is_none(), "mixes without EQ keep their E3 shape");
     }
 
     #[test]

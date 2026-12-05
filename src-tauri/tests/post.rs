@@ -357,6 +357,8 @@ fn library_shows_checks_and_exports_after_finalize() {
 
     let overview = studio.overview(&ws, "low").unwrap();
     assert_eq!(overview["loudness_presets"][0]["id"], "video");
+    let tones = overview["tone_presets"].as_array().unwrap();
+    assert!(tones.len() >= 7 && tones.iter().any(|p| p["id"] == "bright" && p["eq"]["high_db"] == 4.0), "{tones:?}");
     assert_eq!(overview["workflow_steps"]["sketch"], json!([{"op": "export", "formats": ["flac"]}]));
     let _ = std::fs::remove_dir_all(&ws);
 }

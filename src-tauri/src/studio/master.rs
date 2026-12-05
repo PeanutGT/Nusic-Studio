@@ -13,6 +13,7 @@ use super::edit::{self, EditOp};
 use super::json::{Obj, truthy};
 use super::post::analyze::{self, round};
 use super::post::audio::Audio;
+use super::post::eq::{self, EqSettings};
 use super::post::ops::{self, FinalizeInput, MasterStats};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -100,8 +101,9 @@ pub fn measure(a: &Audio, loopable: bool) -> Result<Measure, String> {
     })
 }
 
-/// Fixes for what `before` shows and `after` (the export) would still show.
-pub fn suggest(before: &Measure, after: &Measure) -> Vec<Fix> {
+/// Fixes for what `before` shows and `after` (the export) would still show. `dull_tone` is the
+/// EQ preset offered for `dull` (milestone E4); none offers nothing for it.
+pub fn suggest(before: &Measure, after: &Measure, dull_tone: Option<&EqSettings>) -> Vec<Fix> {
     let still = |code: &str| after.issues.iter().any(|i| i["code"] == code);
     let dur = before.duration;
     let mut fixes = vec![];
@@ -122,6 +124,11 @@ pub fn suggest(before: &Measure, after: &Measure) -> Vec<Fix> {
             Some("cut_off") if still("cut_off") => {
                 let secs = round(CUT_OFF_FADE_S.min(dur / 4.0), 2);
                 fixes.push(Fix { code: "cut_off".into(), at: round(dur - secs, 2), end: dur, ops: vec![EditOp::FadeOut { secs }] });
+            }
+            Some("dull") if still("dull") => {
+                if let Some(t) = dull_tone {
+                    fixes.push(Fix { code: "dull".into(), at: 0.0, end: dur, ops: vec![EditOp::Eq(t.clone())] });
+                }
             }
             _ => {}
         }
@@ -165,7 +172,7 @@ pub fn master_view(src: &Audio, take: &Value, cfg: &Value, workflows: &Obj, inpu
         (after.join().expect("measure thread"), written)
     });
     let after = after?;
-    let fixes = suggest(&before, &after);
+    let fixes = suggest(&before, &after, eq::dull_fix(cfg).as_ref());
     Ok(MasterView {
         target_lufs: p.ctx.lufs_target,
         ceiling_db: p.ctx.tp_target,
@@ -203,7 +210,7 @@ mod tests {
     fn only_what_the_export_would_still_have_is_offered() {
         let before = m(60.0, vec![json!({"code": "cut_off", "at": 59.9}), json!({"code": "silence", "at": 20.0, "end": 23.5})], 1.8, 0.0);
         let after = m(60.0, vec![json!({"code": "silence", "at": 20.0, "end": 23.5})], 1.8, 0.0);
-        let fixes = suggest(&before, &after);
+        let fixes = suggest(&before, &after, None);
         let codes: Vec<&str> = fixes.iter().map(|f| f.code.as_str()).collect();
         assert_eq!(codes, ["head_silence", "silence"], "the workflow already fades the end out");
         assert_eq!(fixes[0].ops, vec![EditOp::Delete { start: 0.0, end: 1.75 }]);
@@ -213,11 +220,21 @@ mod tests {
     #[test]
     fn cut_off_gets_a_fade_and_tail_silence_keeps_a_little() {
         let before = m(40.0, vec![json!({"code": "cut_off", "at": 39.9})], 0.0, 0.0);
-        let fixes = suggest(&before, &before);
+        let fixes = suggest(&before, &before, None);
         assert_eq!(fixes, vec![Fix { code: "cut_off".into(), at: 38.0, end: 40.0, ops: vec![EditOp::FadeOut { secs: 2.0 }] }]);
         let quiet_end = m(40.0, vec![], 0.0, 6.0);
-        let fixes = suggest(&quiet_end, &quiet_end);
+        let fixes = suggest(&quiet_end, &quiet_end, None);
         assert_eq!(fixes[0].ops, vec![EditOp::Delete { start: 34.5, end: 40.0 }]);
+    }
+
+    #[test]
+    fn dull_gets_the_tone_preset_when_the_export_is_still_dull() {
+        let bright = EqSettings { preset: Some("bright".into()), high_db: 4.0, high_hz: 3500.0, ..Default::default() };
+        let dull = m(60.0, vec![json!({"code": "dull", "at": 0.0, "hf_pct": 0.4})], 0.0, 0.0);
+        let fixes = suggest(&dull, &dull, Some(&bright));
+        assert_eq!(fixes, vec![Fix { code: "dull".into(), at: 0.0, end: 60.0, ops: vec![EditOp::Eq(bright.clone())] }]);
+        assert!(suggest(&dull, &m(60.0, vec![], 0.0, 0.0), Some(&bright)).is_empty(), "the master is no longer dull");
+        assert!(suggest(&dull, &dull, None).is_empty(), "no preset configured");
     }
 
     #[test]

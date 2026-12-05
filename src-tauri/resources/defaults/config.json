@@ -102,6 +102,17 @@
       "game": {"label": "遊戲 BGM", "lufs": -16.0, "true_peak_db": -1.0},
       "background": {"label": "背景／讀書音樂", "lufs": -18.0, "true_peak_db": -1.0}
     },
+    "tone_presets": {
+      "_doc": "EQ presets for the editor's 音色 panel and the mixer's track EQ. Fields: low_cut_hz (0 = off), low_db/low_hz (low shelf), mid_db/mid_hz (bell), high_db/high_hz (high shelf), high_cut_hz (0 = off). Gains -12..12 dB.",
+      "warm": {"label": "溫暖", "low_db": 2.5, "low_hz": 200.0, "high_db": -2.0, "high_hz": 6000.0},
+      "bright": {"label": "明亮", "high_db": 4.0, "high_hz": 3500.0},
+      "soft_highs": {"label": "柔化高頻", "high_db": -4.0, "high_hz": 6000.0},
+      "clear": {"label": "減少混濁", "low_cut_hz": 30.0, "mid_db": -3.0, "mid_hz": 300.0},
+      "bass": {"label": "加強低頻", "low_db": 4.0, "low_hz": 120.0},
+      "low_cut": {"label": "切除超低頻", "low_cut_hz": 40.0},
+      "radio": {"label": "收音機", "low_cut_hz": 300.0, "mid_db": 3.0, "mid_hz": 1500.0, "high_cut_hz": 3500.0}
+    },
+    "dull_fix_tone": "bright",
     "loop_crossfade": 2.0,
     "export_formats": [
       "flac"

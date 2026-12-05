@@ -100,6 +100,7 @@ impl Studio {
             "styles": styles, "moods": moods, "workflows": workflows, "instruments": instruments,
             "presets": cfg["quality"]["presets"], "default_quality": cfg["quality"]["default"],
             "loudness_presets": loudness_presets(&cfg),
+            "tone_presets": super::post::eq::presets_view(&cfg),
             "workflow_steps": cat.workflows.iter().map(|(k, w)| (k.clone(), json!(ops::workflow_steps(Some(w))))).collect::<Obj>(),
             "default_workflow": cfg["workflow"]["default"], "tier": tier,
             "tier_caps": cfg["hardware"]["tiers"].get(tier).cloned().unwrap_or(Value::Null),
