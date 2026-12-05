@@ -10,6 +10,7 @@
 
 use super::json::{read_json, write_json};
 use super::post::audio::Audio;
+use super::post::eq::{self, EqSettings};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -29,6 +30,8 @@ pub enum EditOp {
     FadeOut { secs: f64 },
     /// Change the volume of `[start, end)`, or of the whole track when no range is given.
     Gain { db: f64, start: Option<f64>, end: Option<f64> },
+    /// Tone (milestone E4): EQ over the whole track as it is at this point of the list.
+    Eq(EqSettings),
 }
 
 fn check_range(start: f64, end: f64) -> Result<(), String> {
@@ -60,6 +63,7 @@ pub fn validate(ops: &[EditOp]) -> Result<(), String> {
                     _ => return Err("a ranged gain needs both start and end".into()),
                 }
             }
+            EditOp::Eq(e) => e.validate()?,
         }
     }
     Ok(())
@@ -113,6 +117,7 @@ pub fn render(src: &Audio, ops: &[EditOp]) -> Result<Audio, String> {
                 };
                 frames[s..e.max(s)].iter_mut().for_each(|f| scale(f, g));
             }
+            EditOp::Eq(e) => eq::apply_frames(&mut frames, sr, e),
         }
     }
     if frames.is_empty() {
@@ -142,6 +147,11 @@ pub fn peaks_of(frames: &[[f32; 2]], buckets: usize) -> Vec<[f32; 2]> {
             })
         })
         .collect()
+}
+
+/// Share of the energy above 4 kHz, in % (as the `dull` check measures it).
+pub fn hf_pct(a: &Audio) -> Option<f64> {
+    super::post::analyze::brightness(&a.mono(), a.sr).map(|(hf, _)| hf)
 }
 
 /// Highest absolute sample, in dBFS (`-inf` for silence is reported as -120).
@@ -206,6 +216,9 @@ pub struct View {
     pub source_duration: f64,
     pub peaks: Vec<[f32; 2]>,
     pub peak_db: f64,
+    /// Share of the energy above 4 kHz (%), edited and original: the measure behind the `dull` check.
+    pub hf_pct: Option<f64>,
+    pub source_hf_pct: Option<f64>,
     /// 16-bit WAV of the edited audio, for the player.
     pub preview: String,
 }
@@ -231,7 +244,11 @@ pub fn write_preview(a: &Audio, preview_dir: &Path, key: &str, rev: u64) -> Resu
 /// Render `ops` over `src`, write the preview WAV (see `write_preview`) and summarise it.
 pub fn make_view(src: &Audio, ops: &[EditOp], preview_dir: &Path, key: &str, rev: u64) -> Result<View, String> {
     let out = render(src, ops)?;
-    let preview = write_preview(&out, preview_dir, key, rev)?;
+    let (preview, (hf_pct, source_hf_pct)) = std::thread::scope(|s| {
+        let hf = s.spawn(|| (hf_pct(&out), hf_pct(src)));
+        (write_preview(&out, preview_dir, key, rev), hf.join().expect("brightness thread"))
+    });
+    let preview = preview?;
     Ok(View {
         ops: ops.to_vec(),
         sr: out.sr,
@@ -239,6 +256,8 @@ pub fn make_view(src: &Audio, ops: &[EditOp], preview_dir: &Path, key: &str, rev
         source_duration: src.seconds(),
         peaks: peaks(&out, PEAK_BUCKETS),
         peak_db: sample_peak_db(&out),
+        hf_pct,
+        source_hf_pct,
         preview,
     })
 }
@@ -300,6 +319,24 @@ mod tests {
         assert!(render(&a, &[EditOp::Gain { db: 0.0, start: Some(0.0), end: None }]).is_err());
         assert!(render(&a, &[EditOp::FadeIn { secs: -1.0 }]).is_err());
         assert!(render(&a, &[EditOp::Delete { start: 0.0, end: 2.0 }]).is_err(), "deleting everything leaves nothing to play");
+    }
+
+    #[test]
+    fn eq_runs_in_the_list_and_bad_settings_are_refused() {
+        let flat = render(&tone(1.0), &[EditOp::Eq(EqSettings::default())]).unwrap();
+        assert_eq!(flat.frames, tone(1.0).frames, "a flat EQ changes nothing");
+        // a DC signal through a low cut dies away
+        let cut = render(&tone(2.0), &[EditOp::Eq(EqSettings { low_cut_hz: 40.0, ..Default::default() })]).unwrap();
+        assert!(cut.frames[1999][0].abs() < 0.01);
+        assert!(render(&tone(1.0), &[EditOp::Eq(EqSettings { low_db: 20.0, ..Default::default() })]).is_err());
+    }
+
+    #[test]
+    fn an_eq_op_reads_and_writes_as_op_eq() {
+        let op: EditOp = serde_json::from_value(serde_json::json!({"op": "eq", "preset": "bright", "high_db": 4.0, "high_hz": 3500.0})).unwrap();
+        let EditOp::Eq(e) = &op else { panic!("{op:?}") };
+        assert_eq!((e.high_db, e.high_hz, e.low_hz, e.preset.as_deref()), (4.0, 3500.0, 200.0, Some("bright")));
+        assert_eq!(serde_json::to_value(&op).unwrap()["op"], "eq");
     }
 
     #[test]

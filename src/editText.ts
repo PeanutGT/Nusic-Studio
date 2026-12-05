@@ -1,4 +1,5 @@
 import { t } from "./i18n";
+import { eqSummary } from "./eq";
 import type { EditOp } from "./types";
 
 /** m:ss.s */
@@ -24,5 +25,7 @@ export function opText(o: EditOp): string {
       return o.start != null && o.end != null
         ? s.gainRange(signed(o.db), fmtTime(o.start), fmtTime(o.end))
         : s.gainAll(signed(o.db));
+    case "eq":
+      return s.eq(eqSummary(o));
   }
 }

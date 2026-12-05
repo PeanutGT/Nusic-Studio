@@ -1,7 +1,9 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { fmtTime } from "./editText";
+import { eqSummary, isActive } from "./eq";
 import { t } from "./i18n";
+import ToneEditor from "./Tone";
 import {
   errorText,
   type LoudnessPreset,
@@ -13,6 +15,7 @@ import {
   type MixTrack,
   type MixView,
   type Take,
+  type TonePreset,
 } from "./types";
 
 const MAX_TRACKS = 8;
@@ -149,7 +152,8 @@ function Num({ id, value, min, max, step, onCommit }: { id: string; value: numbe
 }
 
 /** Arrange take variants on 1–8 tracks, balance them and export the mix and per-track stems. */
-export default function Mixer({ takes, presets }: { takes: Take[]; presets: LoudnessPreset[] }) {
+export default function Mixer({ takes, presets, tones }: { takes: Take[]; presets: LoudnessPreset[]; tones: TonePreset[] }) {
+  const eqPanel = useRef<HTMLDivElement>(null);
   const [list, setList] = useState<MixSummary[] | null>(null);
   const [hist, setHist] = useState<{ stack: Mix[]; at: number; tag: string } | null>(null);
   const [view, setView] = useState<{ mix: Mix; view: MixView } | null>(null);
@@ -649,6 +653,17 @@ export default function Mixer({ takes, presets }: { takes: Take[]; presets: Loud
                       <button className={`ms${tr.solo ? " on" : ""}`} aria-pressed={tr.solo} title={t.mix.solo} onClick={() => track(ti, (x) => void (x.solo = !x.solo))}>
                         S
                       </button>
+                      <button
+                        className={`ms${isActive(tr.eq) ? " on" : ""}`}
+                        title={isActive(tr.eq) ? `${t.tone.trackOn}：${eqSummary(tr.eq!)}` : t.tone.title}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelTrack(ti);
+                          eqPanel.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                        }}
+                      >
+                        EQ
+                      </button>
                     </div>
                     <Slider
                       label={t.mix.volume}
@@ -805,6 +820,20 @@ export default function Mixer({ takes, presets }: { takes: Take[]; presets: Loud
                 </>
               )}
             </div>
+
+            {mix.tracks[selTrack] && (
+              <div className="master" ref={eqPanel}>
+                <h4>{t.tone.trackTitle(mix.tracks[selTrack].name || t.mix.defaultTrack(selTrack + 1))}</h4>
+                <ToneEditor
+                  key={selTrack}
+                  value={mix.tracks[selTrack].eq ?? null}
+                  presets={tones}
+                  disabled={false}
+                  onCommit={(eq) => track(selTrack, (x) => void (x.eq = eq))}
+                />
+                <p className="muted small-text">{t.tone.trackHint}</p>
+              </div>
+            )}
 
             <div className="master">
               <h4>{t.mix.masterTitle}</h4>

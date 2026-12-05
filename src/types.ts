@@ -29,6 +29,7 @@ export type Overview = {
   instruments: Instrument[];
   presets: Record<string, Record<string, unknown>>;
   loudness_presets: LoudnessPreset[];
+  tone_presets: TonePreset[];
   default_quality: string;
   tier: string;
   tier_caps: { max_duration?: number; max_batch?: number; lm_model?: string | null } | null;
@@ -173,7 +174,23 @@ export type EditOp =
   | { op: "silence"; start: number; end: number }
   | { op: "fade_in"; secs: number }
   | { op: "fade_out"; secs: number }
-  | { op: "gain"; db: number; start: number | null; end: number | null };
+  | { op: "gain"; db: number; start: number | null; end: number | null }
+  | ({ op: "eq" } & EqSettings);
+
+/** EQ (milestone E4): low cut, low shelf, middle bell, high shelf, high cut. Cuts at 0 Hz are off. */
+export type EqSettings = {
+  /** The preset the values came from; null once a value is changed by hand. */
+  preset: string | null;
+  low_cut_hz: number;
+  low_db: number;
+  low_hz: number;
+  mid_db: number;
+  mid_hz: number;
+  high_db: number;
+  high_hz: number;
+  high_cut_hz: number;
+};
+export type TonePreset = { id: string; label: string; eq: EqSettings };
 
 /** The rendered state of one variant after its edits (from edit_open / edit_render). */
 export type EditView = {
@@ -184,6 +201,9 @@ export type EditView = {
   /** [min, max] per bucket, -1..1. */
   peaks: [number, number][];
   peak_db: number;
+  /** Share of the energy above 4 kHz (%), edited and original. */
+  hf_pct: number | null;
+  source_hf_pct: number | null;
   /** Absolute path of the preview WAV. */
   preview: string;
 };
@@ -234,7 +254,7 @@ export type MixClip = {
   fade_in: number;
   fade_out: number;
 };
-export type MixTrack = { name: string; gain_db: number; pan: number; mute: boolean; solo: boolean; clips: MixClip[] };
+export type MixTrack = { name: string; gain_db: number; pan: number; mute: boolean; solo: boolean; eq?: EqSettings | null; clips: MixClip[] };
 export type Mix = { id: string; name: string; tracks: MixTrack[]; master: { loudness: string | null; style: "natural" | "punch" } | null };
 export type MixSummary = { id: string; name: string; tracks: number; modified: string };
 /** What a clip actually plays: its length and fades after trimming and crossfades. */

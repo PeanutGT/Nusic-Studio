@@ -4,13 +4,44 @@ import { t } from "./i18n";
 import Issues from "./Issues";
 import MasterPanel, { useMaster } from "./Master";
 import { fmtTime, opText } from "./editText";
-import { errorText, type EditOp, type EditView, type LoudnessPreset, type MasterSel, type Take } from "./types";
+import ToneEditor from "./Tone";
+import { errorText, type EditOp, type EditView, type EqSettings, type LoudnessPreset, type MasterSel, type Take, type TonePreset } from "./types";
 
 const GAIN_MIN = -60;
 const GAIN_MAX = 24;
 const okGain = (db: number) => Number.isFinite(db) && db !== 0 && db >= GAIN_MIN && db <= GAIN_MAX;
 
 type Sel = [number, number];
+
+/** The edit list's EQ (E4): the editor keeps at most one and edits it in place. */
+const eqOf = (ops: EditOp[]): EqSettings | null => {
+  for (let i = ops.length - 1; i >= 0; i--) {
+    const o = ops[i];
+    if (o.op === "eq") {
+      const { op: _, ...eq } = o;
+      return eq;
+    }
+  }
+  return null;
+};
+
+/** Add edits to the list; an EQ replaces the one already there (or is removed when null). */
+export function addOps(ops: EditOp[], add: EditOp[]): EditOp[] {
+  let out = [...ops];
+  for (const o of add) {
+    if (o.op !== "eq") {
+      out.push(o);
+      continue;
+    }
+    const i = out.findIndex((x) => x.op === "eq");
+    if (i < 0) out.push(o);
+    else out = out.map((x, n) => (n === i ? o : x)).filter((x, n) => n === i || x.op !== "eq");
+  }
+  return out;
+}
+
+const withEq = (ops: EditOp[], eq: EqSettings | null): EditOp[] =>
+  eq ? addOps(ops, [{ op: "eq", ...eq }]) : ops.filter((o) => o.op !== "eq");
 
 /** What the waveform and the player show: the edit preview or the master preview. */
 type Shown = { duration: number; peaks: [number, number][]; preview: string };
@@ -83,6 +114,7 @@ function draw(c: HTMLCanvasElement, view: Shown, pos: number, sel: Sel | null) {
 export default function Editor({
   take,
   presets,
+  tones,
   master,
   onMaster,
   onClose,
@@ -90,6 +122,8 @@ export default function Editor({
 }: {
   take: Take;
   presets: LoudnessPreset[];
+  /** Tone (EQ) presets (E4). */
+  tones: TonePreset[];
   /** The one-click master picked for this take (E2); the export uses it too. */
   master: MasterSel | null;
   onMaster: (m: MasterSel | null) => void;
@@ -124,6 +158,12 @@ export default function Editor({
   const playingNow = useRef(false);
 
   const ops = hist.stack[hist.at];
+  const eq = eqOf(ops);
+  const [toneOpen, setToneOpen] = useState(false);
+  // open the tone panel when an EQ shows up (a preset, a suggested fix, a saved edit list)
+  useEffect(() => {
+    if (eq) setToneOpen(true);
+  }, [!!eq]); // eslint-disable-line react-hooks/exhaustive-deps
   const mastered = useMaster(take.id, variant, ops, master);
   const onMasterSide = listen === "master" && !!master && !!mastered.view;
   const shown: Shown | null = onMasterSide ? mastered.view : view;
@@ -488,6 +528,17 @@ export default function Editor({
         )}
       </div>
 
+      <details className="tone-section" open={toneOpen} onToggle={(e) => setToneOpen(e.currentTarget.open)}>
+        <summary>
+          <h4>{t.tone.title}</h4>
+          <span className="muted small-text">{eq ? opText({ op: "eq", ...eq }) : t.tone.off}</span>
+        </summary>
+        <ToneEditor value={eq} presets={tones} disabled={!ready} onCommit={(eq) => commit(withEq(ops, eq))}>
+          {view && <p className="muted small-text">{t.tone.hf(view.hf_pct, view.source_hf_pct)}</p>}
+        </ToneEditor>
+        <p className="muted small-text">{t.tone.hint}</p>
+      </details>
+
       <MasterPanel
         presets={presets}
         sel={master}
@@ -504,7 +555,7 @@ export default function Editor({
           if (l === "master") setSel(null);
           setListen(l);
         }}
-        onFix={(fix) => (setSel(null), commit([...ops, ...fix]))}
+        onFix={(fix) => (setSel(null), commit(addOps(ops, fix)))}
         disabled={!ready}
       />
 

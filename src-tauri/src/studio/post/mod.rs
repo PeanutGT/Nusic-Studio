@@ -4,4 +4,5 @@
 pub mod analyze;
 pub mod audio;
 pub mod dynamics;
+pub mod eq;
 pub mod ops;

@@ -1191,3 +1191,82 @@ button.ms.on {
     max-height: 220px;
   }
 }
+
+/* ---- tone / EQ (E4) ---- */
+.tone-section {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
+}
+.tone-section > summary {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  cursor: pointer;
+}
+.tone-section > summary h4 {
+  display: inline;
+  margin: 0;
+}
+.tone .chips {
+  margin: 8px 0;
+}
+.chip.static {
+  cursor: default;
+}
+.tone-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  align-items: flex-start;
+}
+.tone-curve {
+  display: block;
+  width: 320px;
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+}
+.tone-curve .grid {
+  stroke: var(--fg);
+  stroke-opacity: 0.18;
+  stroke-width: 1;
+}
+.tone-curve .grid.faint {
+  stroke-opacity: 0.07;
+}
+.tone-curve .axis {
+  fill: var(--muted);
+  font-size: 9px;
+}
+.tone-curve .line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.tone-controls {
+  display: grid;
+  gap: 6px;
+  flex: 1 1 300px;
+}
+.tone-band {
+  display: grid;
+  grid-template-columns: 3.2em minmax(100px, 1fr) 4.8em auto 5.2em auto;
+  align-items: center;
+  gap: 6px;
+}
+.tone-band select {
+  grid-column: 2 / span 2;
+  justify-self: start;
+}
+.tone-db {
+  text-align: right;
+}
+.tone-hz {
+  width: 5.2em;
+}
+.tone p {
+  margin: 6px 0 0;
+}
