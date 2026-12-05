@@ -1,40 +1,37 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
+import Editor from "./Editor";
 import { t } from "./i18n";
-import { errorText, type Issue, type LoudnessPreset, type Take } from "./types";
+import Issues from "./Issues";
+import { errorText, type EditOp, type LoudnessPreset, type Take } from "./types";
 
-function issueText(i: Issue): string {
-  const label = t.issue[i.code]?.(i) ?? i.code;
-  return i.at > 0 ? `${label} @ ${t.atTime(i.at)}` : label;
-}
+type Editing = { id: string; variant: number; ops: EditOp[] };
 
-function Issues({ issues }: { issues: Issue[] | null }) {
-  if (issues === null) return <span className="muted">{t.checkNone}</span>;
-  if (issues.length === 0) return <span className="muted">{t.checkOk}</span>;
-  return (
-    <span className="issues">
-      {issues.map((i, n) => (
-        <span key={n} className="chip warn">
-          {issueText(i)}
-        </span>
-      ))}
-    </span>
-  );
-}
-
-/** Pick a variant and a loudness target, run the take's post-processing workflow, export. */
-function Export({ take, presets, onDone }: { take: Take; presets: LoudnessPreset[]; onDone: () => void }) {
+/** Pick a variant and a loudness target, run the take's post-processing workflow, export.
+ *  When the editor is open on the same variant, its edit list is rendered into the export. */
+function Export({
+  take,
+  presets,
+  editing,
+  onDone,
+}: {
+  take: Take;
+  presets: LoudnessPreset[];
+  editing: Editing | null;
+  onDone: () => void;
+}) {
   const [variant, setVariant] = useState<number>(take.picked ?? take.checks[0]?.index ?? 1);
   const [loudness, setLoudness] = useState("");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
+  const edits = editing && editing.variant === variant && editing.ops.length > 0 ? editing.ops : null;
   const run = async () => {
     setBusy(true);
     setNote("");
     try {
       const rec = await invoke<{ files: string[] }>("finalize_take", {
         id: take.id,
-        input: { variant, loudness: loudness || null },
+        input: { variant, loudness: loudness || null, edits },
       });
       setNote(t.exportDone(rec.files.join("、")));
       onDone();
@@ -69,12 +66,13 @@ function Export({ take, presets, onDone }: { take: Take; presets: LoudnessPreset
       <button onClick={run} disabled={busy}>
         {busy ? t.exporting : t.exportButton}
       </button>
+      {edits && <span className="muted small-text">{t.editsInExport(edits.length)}</span>}
       {note && <span className="small-text">{note}</span>}
     </div>
   );
 }
 
-/** Finished takes, newest first, with the automatic check and exports. Listening comes with A4. */
+/** Finished takes, newest first, with the automatic check, the editor (one take at a time) and exports. */
 export default function Library({
   takes,
   presets,
@@ -86,6 +84,12 @@ export default function Library({
   onTrash: (id: string) => void;
   onChanged: () => void;
 }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const toggle = (id: string) => {
+    setEditing(null);
+    setOpen((cur) => (cur === id ? null : id));
+  };
   return (
     <section className="card">
       <h2>{t.libraryTitle}</h2>
@@ -124,10 +128,23 @@ export default function Library({
                 ))}
               </ul>
             )}
-            <Export take={k} presets={presets} onDone={onChanged} />
-            <button className="link" onClick={() => onTrash(k.id)}>
-              {t.trash}
-            </button>
+            {open === k.id && (
+              <Editor
+                key={k.id}
+                take={k}
+                onClose={() => toggle(k.id)}
+                onState={(variant, ops) => setEditing({ id: k.id, variant, ops })}
+              />
+            )}
+            <Export take={k} presets={presets} editing={editing?.id === k.id ? editing : null} onDone={onChanged} />
+            <div className="row take-actions">
+              <button onClick={() => toggle(k.id)} aria-expanded={open === k.id}>
+                {open === k.id ? t.editClose : t.editOpen}
+              </button>
+              <button className="link" onClick={() => onTrash(k.id)}>
+                {t.trash}
+              </button>
+            </div>
           </li>
         ))}
       </ul>

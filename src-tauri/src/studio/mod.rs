@@ -5,6 +5,7 @@
 pub mod api;
 pub mod catalog;
 pub mod config;
+pub mod edit;
 pub mod json;
 pub mod pipeline;
 pub mod plan;

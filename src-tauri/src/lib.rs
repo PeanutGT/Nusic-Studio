@@ -28,6 +28,9 @@ pub fn app_info() -> AppInfo {
 }
 
 struct AppState {
+    edit_cache: Arc<studio::edit::Cache>,
+    edit_rev: std::sync::atomic::AtomicU64,
+    preview_dir: PathBuf,
     engine: Engine,
     queue: Queue,
     studio: Arc<Studio>,
@@ -182,6 +185,47 @@ async fn finalize_take(state: State<'_, AppState>, id: String, input: studio::po
         .map_err(|e| EngineError::new("finalize", e, ""))
 }
 
+/// Path of one variant's audio file inside its take folder.
+fn variant_path(take: &Value, variant: i64) -> Result<PathBuf, EngineError> {
+    let dir = take["dir"].as_str().ok_or_else(|| err("take has no folder".into()))?;
+    let v = take["variants"].as_array().into_iter().flatten().find(|v| v["index"].as_i64() == Some(variant));
+    let file = v.and_then(|v| v["file"].as_str()).ok_or_else(|| err(format!("take has no variant {variant}")))?;
+    Ok(Path::new(dir).join(file))
+}
+
+/// Open one variant for editing: its saved edit list, waveform and a playable preview.
+#[tauri::command]
+async fn edit_open(state: State<'_, AppState>, id: String, variant: i64) -> Result<studio::edit::View, EngineError> {
+    let take = state.library()?.get(&id).ok_or_else(|| err(format!("unknown take '{id}'")))?;
+    let ops = studio::edit::load_ops(Path::new(take["dir"].as_str().unwrap_or("")), variant);
+    edit_view(&state, &take, &id, variant, ops, false).await
+}
+
+/// Render an edit list (and save it with the take) after any change, undo or redo.
+#[tauri::command]
+async fn edit_render(state: State<'_, AppState>, id: String, variant: i64, ops: Vec<studio::edit::EditOp>) -> Result<studio::edit::View, EngineError> {
+    let take = state.library()?.get(&id).ok_or_else(|| err(format!("unknown take '{id}'")))?;
+    edit_view(&state, &take, &id, variant, ops, true).await
+}
+
+async fn edit_view(state: &State<'_, AppState>, take: &Value, id: &str, variant: i64, ops: Vec<studio::edit::EditOp>, save: bool) -> Result<studio::edit::View, EngineError> {
+    let src = variant_path(take, variant)?;
+    let dir = PathBuf::from(take["dir"].as_str().unwrap_or(""));
+    let rev = state.edit_rev.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let (cache, preview_dir) = (state.edit_cache.clone(), state.preview_dir.clone());
+    let key = format!("{}-v{variant}", id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>());
+    tauri::async_runtime::spawn_blocking(move || {
+        let audio = cache.decode(&src)?;
+        if save {
+            studio::edit::save_ops(&dir, variant, &ops)?;
+        }
+        studio::edit::make_view(&audio, &ops, &preview_dir, &key, rev)
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(|e| EngineError::new("edit", e, ""))
+}
+
 #[tauri::command]
 async fn trash_take(state: State<'_, AppState>, id: String) -> Result<bool, EngineError> {
     state.library()?.trash(&id).map_err(|e| err(e.to_string()))
@@ -234,7 +278,9 @@ pub fn run() {
             let queue = Queue::new(engine.clone(), env, move |view: QueueView| {
                 let _ = handle.emit("queue-status", view);
             });
-            app.manage(AppState { engine, queue, studio, settings, settings_path, worker_script });
+            let preview_dir = app.path().app_cache_dir()?.join("preview");
+            let _ = std::fs::remove_dir_all(&preview_dir); // previews are throwaway; start clean
+            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -255,6 +301,8 @@ pub fn run() {
             annotate_take,
             trash_take,
             finalize_take,
+            edit_open,
+            edit_render,
             knob_table,
             set_setting,
             unset_setting
