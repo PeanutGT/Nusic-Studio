@@ -188,6 +188,40 @@ export type EditView = {
   preview: string;
 };
 
+/** One-click master choice (E2): a loudness preset id ("" = the workflow's own target) and a style. */
+export type MasterSel = { loudness: string; style: "natural" | "punch" };
+
+/** One side of the master comparison. */
+export type MasterMeasure = {
+  lufs: number | null;
+  true_peak_db: number | null;
+  lra: number | null;
+  peak_dbfs: number | null;
+  duration: number;
+  clipped_samples: number;
+  head_silence_s: number | null;
+  tail_silence_s: number | null;
+  issues: Issue[];
+};
+
+/** A suggested fix: the finding and the edits that clear it (times on the edited timeline). */
+export type MasterFix = { code: "head_silence" | "silence" | "cut_off" | "tail_silence"; at: number; end: number; ops: EditOp[] };
+
+/** From master_preview: the edited variant before and after mastering, with a preview to play. */
+export type MasterView = {
+  before: MasterMeasure;
+  after: MasterMeasure;
+  target_lufs: number | null;
+  ceiling_db: number | null;
+  master: { style: string; gain_db: number; compression_db: number; limiting_db: number } | null;
+  applied: string[];
+  fixes: MasterFix[];
+  fix_all: EditOp[];
+  peaks: [number, number][];
+  duration: number;
+  preview: string;
+};
+
 export function errorText(e: unknown): string {
   const err = e as Partial<EngineError>;
   if (err && typeof err === "object" && err.code) {

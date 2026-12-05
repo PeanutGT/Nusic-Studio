@@ -891,3 +891,46 @@ tr.current td {
 .update-banner .bar {
   margin: 8px 0 0;
 }
+
+/* One-click master (E2), inside the editor. */
+.master {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
+}
+.master h4,
+.master h5 {
+  margin: 0 0 6px;
+}
+.master h5 {
+  margin-top: 10px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.master details {
+  margin: 6px 0;
+}
+.master label.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+.master-table th {
+  color: var(--muted);
+  font-weight: 400;
+}
+.master-table td,
+.master-table th {
+  white-space: nowrap;
+}
+.master-table td:has(.issues) {
+  white-space: normal;
+}
+.fixes {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 6px;
+}

@@ -3,21 +3,25 @@ import { useEffect, useRef, useState } from "react";
 import Editor from "./Editor";
 import { t } from "./i18n";
 import Issues from "./Issues";
-import { errorText, type EditOp, type LoudnessPreset, type Take } from "./types";
+import { masterLabel } from "./Master";
+import { errorText, type EditOp, type LoudnessPreset, type MasterSel, type Take } from "./types";
 
 type Editing = { id: string; variant: number; ops: EditOp[] };
 
 /** Pick a variant and a loudness target, run the take's post-processing workflow, export.
- *  When the editor is open on the same variant, its edit list is rendered into the export. */
+ *  When the editor is open on the same variant, its edit list is rendered into the export.
+ *  A one-click master picked in the editor (E2) replaces the loudness choice here. */
 function Export({
   take,
   presets,
   editing,
+  master,
   onDone,
 }: {
   take: Take;
   presets: LoudnessPreset[];
   editing: Editing | null;
+  master: MasterSel | null;
   onDone: () => void;
 }) {
   const [variant, setVariant] = useState<number>(take.picked ?? take.checks[0]?.index ?? 1);
@@ -31,7 +35,9 @@ function Export({
     try {
       const rec = await invoke<{ files: string[] }>("finalize_take", {
         id: take.id,
-        input: { variant, loudness: loudness || null, edits },
+        input: master
+          ? { variant, loudness: master.loudness || null, style: master.style, edits }
+          : { variant, loudness: loudness || null, edits },
       });
       setNote(t.exportDone(rec.files.join("、")));
       onDone();
@@ -52,17 +58,21 @@ function Export({
           ))}
         </select>
       )}
-      <label className="small">
-        {t.loudness}{" "}
-        <select value={loudness} onChange={(e) => setLoudness(e.target.value)}>
-          <option value="">{t.loudnessWorkflow}</option>
-          {presets.map((p) => (
-            <option key={p.id} value={p.id}>
-              {`${p.label ?? p.id}（${p.lufs} LUFS）`}
-            </option>
-          ))}
-        </select>
-      </label>
+      {master ? (
+        <span className="small-text">{t.editsInExportMaster(masterLabel(master, presets))}</span>
+      ) : (
+        <label className="small">
+          {t.loudness}{" "}
+          <select value={loudness} onChange={(e) => setLoudness(e.target.value)}>
+            <option value="">{t.loudnessWorkflow}</option>
+            {presets.map((p) => (
+              <option key={p.id} value={p.id}>
+                {`${p.label ?? p.id}（${p.lufs} LUFS）`}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <button onClick={run} disabled={busy}>
         {busy ? t.exporting : t.exportButton}
       </button>
@@ -89,6 +99,8 @@ export default function Library({
 }) {
   const [open, setOpen] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
+  /** One-click master per take, kept while the app is open (closing the editor keeps it for the export). */
+  const [masters, setMasters] = useState<Record<string, MasterSel>>({});
   const [query, setQuery] = useState("");
   const [favOnly, setFavOnly] = useState(false);
   const list = useRef<HTMLUListElement>(null);
@@ -181,11 +193,22 @@ export default function Library({
               <Editor
                 key={k.id}
                 take={k}
+                presets={presets}
+                master={masters[k.id] ?? null}
+                onMaster={(m) =>
+                  setMasters(({ [k.id]: _, ...rest }) => (m ? { ...rest, [k.id]: m } : rest))
+                }
                 onClose={() => toggle(k.id)}
                 onState={(variant, ops) => setEditing({ id: k.id, variant, ops })}
               />
             )}
-            <Export take={k} presets={presets} editing={editing?.id === k.id ? editing : null} onDone={onChanged} />
+            <Export
+              take={k}
+              presets={presets}
+              editing={editing?.id === k.id ? editing : null}
+              master={masters[k.id] ?? null}
+              onDone={onChanged}
+            />
             <div className="row take-actions">
               <button onClick={() => toggle(k.id)} aria-expanded={open === k.id}>
                 {open === k.id ? t.editClose : t.editOpen}

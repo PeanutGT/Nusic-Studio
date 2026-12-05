@@ -1,34 +1,10 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { t } from "./i18n";
 import Issues from "./Issues";
-import { errorText, type EditOp, type EditView, type Take } from "./types";
-
-/** m:ss.s */
-export function fmtTime(s: number): string {
-  const d = Math.max(0, Math.round(s * 10));
-  return `${Math.floor(d / 600)}:${((d % 600) / 10).toFixed(1).padStart(4, "0")}`;
-}
-
-const signed = (db: number) => `${db > 0 ? "+" : ""}${db.toFixed(1)}`;
-
-function opText(o: EditOp): string {
-  const s = t.opText;
-  switch (o.op) {
-    case "delete":
-      return s.delete(fmtTime(o.start), fmtTime(o.end));
-    case "silence":
-      return s.silence(fmtTime(o.start), fmtTime(o.end));
-    case "fade_in":
-      return s.fade_in(o.secs);
-    case "fade_out":
-      return s.fade_out(o.secs);
-    case "gain":
-      return o.start != null && o.end != null
-        ? s.gainRange(signed(o.db), fmtTime(o.start), fmtTime(o.end))
-        : s.gainAll(signed(o.db));
-  }
-}
+import MasterPanel, { useMaster } from "./Master";
+import { fmtTime, opText } from "./editText";
+import { errorText, type EditOp, type EditView, type LoudnessPreset, type MasterSel, type Take } from "./types";
 
 const GAIN_MIN = -60;
 const GAIN_MAX = 24;
@@ -36,7 +12,10 @@ const okGain = (db: number) => Number.isFinite(db) && db !== 0 && db >= GAIN_MIN
 
 type Sel = [number, number];
 
-function draw(c: HTMLCanvasElement, view: EditView, pos: number, sel: Sel | null) {
+/** What the waveform and the player show: the edit preview or the master preview. */
+type Shown = { duration: number; peaks: [number, number][]; preview: string };
+
+function draw(c: HTMLCanvasElement, view: Shown, pos: number, sel: Sel | null) {
   const dpr = window.devicePixelRatio || 1;
   const w = c.clientWidth;
   const h = c.clientHeight;
@@ -103,10 +82,17 @@ function draw(c: HTMLCanvasElement, view: EditView, pos: number, sel: Sel | null
 /** Listen to one take, compare its variants and build a non-destructive edit list. */
 export default function Editor({
   take,
+  presets,
+  master,
+  onMaster,
   onClose,
   onState,
 }: {
   take: Take;
+  presets: LoudnessPreset[];
+  /** The one-click master picked for this take (E2); the export uses it too. */
+  master: MasterSel | null;
+  onMaster: (m: MasterSel | null) => void;
   onClose: () => void;
   /** Reports the variant and edit list in the editor, so the export can use them. */
   onState: (variant: number, ops: EditOp[]) => void;
@@ -126,24 +112,34 @@ export default function Editor({
   const [allDb, setAllDb] = useState("-3");
   const [width, setWidth] = useState(0);
   const [scheme, setScheme] = useState(0);
+  const [listen, setListen] = useState<"edit" | "master">("edit");
   const audio = useRef<HTMLAudioElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const req = useRef(0);
   /** Where the playhead should be, kept across preview swaps (a new src resets the element to 0). */
   const at = useRef(0);
-  /** Set while a new preview is on its way: whether to keep playing once it has loaded. */
+  /** Set when the player gets a new preview file: whether to keep playing once it has loaded. */
   const resume = useRef<{ play: boolean } | null>(null);
   const drag = useRef<{ s0: number; x0: number; moved: boolean } | null>(null);
+  const playingNow = useRef(false);
 
   const ops = hist.stack[hist.at];
-  const dur = view?.duration ?? 0;
+  const mastered = useMaster(take.id, variant, ops, master);
+  const onMasterSide = listen === "master" && !!master && !!mastered.view;
+  const shown: Shown | null = onMasterSide ? mastered.view : view;
+  const dur = shown?.duration ?? 0;
+  const src = shown ? convertFileSrc(shown.preview) : null;
+  const lastSrc = useRef<string | null>(null);
+  // A new preview resets the player to 0 and pauses it: remember whether to carry on from the same spot.
+  useLayoutEffect(() => {
+    if (lastSrc.current && src && lastSrc.current !== src) resume.current ??= { play: playingNow.current };
+    lastSrc.current = src;
+  }, [src]);
 
   /** ops === null opens the variant's saved edits; otherwise renders (and saves) `ops`. Stale replies are dropped. */
   const load = useCallback(
     async (v: number, next: EditOp[] | null) => {
       const id = ++req.current;
-      const a = audio.current;
-      resume.current ??= { play: !!a && !a.paused };
       setBusy(true);
       setErr("");
       try {
@@ -152,15 +148,10 @@ export default function Editor({
             ? await invoke<EditView>("edit_open", { id: take.id, variant: v })
             : await invoke<EditView>("edit_render", { id: take.id, variant: v, ops: next });
         if (id !== req.current) return;
-        // Same file again means no reload, so nothing to wait for.
-        setView((old) => {
-          if (old?.preview === res.preview) resume.current = null;
-          return res;
-        });
+        setView(res);
         if (next === null) setHist({ stack: [res.ops], at: 0 });
       } catch (e) {
         if (id !== req.current) return;
-        resume.current = null;
         setErr(errorText(e));
       } finally {
         if (id === req.current) setBusy(false);
@@ -282,8 +273,8 @@ export default function Editor({
     };
   }, []);
   useEffect(() => {
-    if (canvas.current && view) draw(canvas.current, view, pos, sel);
-  }, [view, pos, sel, width, scheme]);
+    if (canvas.current && shown) draw(canvas.current, shown, pos, sel);
+  }, [shown, pos, sel, width, scheme]);
 
   const onLoaded = () => {
     const a = audio.current;
@@ -308,14 +299,14 @@ export default function Editor({
     return (Math.min(Math.max(0, e.clientX - r.left), r.width) / (r.width || 1)) * dur;
   };
   const onDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (!view || e.button !== 0) return;
+    if (!shown || e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     drag.current = { s0: toSec(e), x0: e.clientX, moved: false };
   };
   const onMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const d = drag.current;
     if (!d) return;
-    if (!d.moved && Math.abs(e.clientX - d.x0) < 4) return;
+    if (onMasterSide || (!d.moved && Math.abs(e.clientX - d.x0) < 4)) return;
     d.moved = true;
     const s = toSec(e);
     setSel([Math.min(d.s0, s), Math.max(d.s0, s)]);
@@ -378,15 +369,16 @@ export default function Editor({
         onPointerCancel={() => (drag.current = null)}
         onDoubleClick={() => setSel(null)}
       />
-      {view && (
+      {src && (
         <audio
           ref={audio}
-          src={convertFileSrc(view.preview)}
+          src={src}
           preload="auto"
           onLoadedMetadata={onLoaded}
-          onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
+          onPlay={() => setPlaying((playingNow.current = true))}
+          onPause={() => setPlaying((playingNow.current = false))}
           onEnded={onEnded}
+          onError={() => (resume.current = null)}
           onSeeked={() => {
             if (audio.current && !resume.current) setPos((at.current = audio.current.currentTime));
           }}
@@ -496,8 +488,28 @@ export default function Editor({
         )}
       </div>
 
+      <MasterPanel
+        presets={presets}
+        sel={master}
+        onSel={(m) => {
+          if (m && !master) setListen("master");
+          if (!m) setListen("edit");
+          onMaster(m);
+        }}
+        view={mastered.view}
+        busy={mastered.busy}
+        err={mastered.err}
+        listen={listen}
+        onListen={(l) => {
+          if (l === "master") setSel(null);
+          setListen(l);
+        }}
+        onFix={(fix) => (setSel(null), commit([...ops, ...fix]))}
+        disabled={!ready}
+      />
+
       {err && <p className="error small-text">{err}</p>}
-      <p className="muted small-text hint">{t.editHint}</p>
+      <p className="muted small-text hint">{onMasterSide ? `${t.master.selectInEdit} · ${t.editHint}` : t.editHint}</p>
     </div>
   );
 }

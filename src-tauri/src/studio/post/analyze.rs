@@ -41,25 +41,56 @@ pub struct Loudness {
 pub fn loudness(a: &Audio) -> Result<Loudness, String> {
     use ebur128::{EbuR128, Mode};
     let err = |e: ebur128::Error| format!("loudness meter: {e}");
-    let mut m = EbuR128::new(2, a.sr, Mode::I | Mode::S | Mode::TRUE_PEAK).map_err(err)?;
-    // Short-term loudness every 100 ms (EBU Tech 3342 asks for >= 10 Hz); the crate's own LRA
-    // takes one block per second, which reads several LU off a standard meter on short clips.
-    let step = (a.sr as usize / 10).max(1);
-    let mut short_term = vec![];
-    for (i, chunk) in a.frames.chunks(step).enumerate() {
-        let flat: Vec<f32> = chunk.iter().flat_map(|f| *f).collect();
-        m.add_frames_f32(&flat).map_err(err)?;
-        if (i + 1) * step >= 3 * a.sr as usize && chunk.len() == step {
-            short_term.push(m.loudness_shortterm().map_err(err)?);
+    // The true peak (4x oversampling) is the slow part and is per channel: one meter per channel,
+    // each on its own thread, beside the loudness meter.
+    let channel_peak = |c: usize| -> Result<f64, String> {
+        let mut m = EbuR128::new(1, a.sr, Mode::TRUE_PEAK).map_err(err)?;
+        for chunk in a.frames.chunks(a.sr as usize) {
+            let mono: Vec<f32> = chunk.iter().map(|f| f[c]).collect();
+            m.add_frames_f32(&mono).map_err(err)?;
         }
-    }
+        m.true_peak(0).map_err(err)
+    };
+    let (gated, peaks) = std::thread::scope(|s| {
+        let peaks: Vec<_> = (0..2).map(|c| s.spawn(move || channel_peak(c))).collect();
+        let gated = (|| {
+            let mut m = EbuR128::new(2, a.sr, Mode::I | Mode::S).map_err(err)?;
+            // Short-term loudness every 100 ms (EBU Tech 3342 asks for >= 10 Hz); the crate's own LRA
+            // takes one block per second, which reads several LU off a standard meter on short clips.
+            let step = (a.sr as usize / 10).max(1);
+            let mut short_term = vec![];
+            for (i, chunk) in a.frames.chunks(step).enumerate() {
+                let flat: Vec<f32> = chunk.iter().flat_map(|f| *f).collect();
+                m.add_frames_f32(&flat).map_err(err)?;
+                if (i + 1) * step >= 3 * a.sr as usize && chunk.len() == step {
+                    short_term.push(m.loudness_shortterm().map_err(err)?);
+                }
+            }
+            Ok::<_, String>((m.loudness_global().ok(), short_term))
+        })();
+        (gated, peaks.into_iter().map(|h| h.join().expect("true-peak thread")).collect::<Vec<_>>())
+    });
+    let (global, short_term) = gated?;
     let fin = |v: f64| v.is_finite().then(|| round(v, 2));
-    let tp = (0..2).filter_map(|c| m.true_peak(c).ok()).fold(0.0f64, f64::max);
+    let tp = peaks.into_iter().filter_map(Result::ok).fold(0.0f64, f64::max);
     Ok(Loudness {
-        lufs: m.loudness_global().ok().and_then(fin),
+        lufs: global.and_then(fin),
         true_peak_db: if tp > 0.0 { fin(20.0 * tp.log10()) } else { None },
         lra: loudness_range(short_term).and_then(fin),
     })
+}
+
+/// Integrated loudness only (no true peak or range): much cheaper, for the punch style's
+/// intermediate steps. `None` for silence.
+pub fn integrated(a: &Audio) -> Result<Option<f64>, String> {
+    use ebur128::{EbuR128, Mode};
+    let err = |e: ebur128::Error| format!("loudness meter: {e}");
+    let mut m = EbuR128::new(2, a.sr, Mode::I).map_err(err)?;
+    for chunk in a.frames.chunks(a.sr as usize) {
+        let flat: Vec<f32> = chunk.iter().flat_map(|f| *f).collect();
+        m.add_frames_f32(&flat).map_err(err)?;
+    }
+    Ok(m.loudness_global().ok().filter(|v| v.is_finite()).map(|v| round(v, 2)))
 }
 
 /// EBU Tech 3342: gate short-term values at -70 LUFS and 20 LU below their power mean,

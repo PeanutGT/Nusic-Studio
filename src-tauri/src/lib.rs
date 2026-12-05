@@ -229,6 +229,26 @@ async fn edit_view(state: &State<'_, AppState>, take: &Value, id: &str, variant:
     .map_err(|e| EngineError::new("edit", e, ""))
 }
 
+/// One-click master (E2): master the edited variant with a loudness preset and style, measure
+/// before and after, suggest fixes and write a preview to play.
+#[tauri::command]
+async fn master_preview(state: State<'_, AppState>, id: String, input: studio::master::MasterInput) -> Result<studio::master::MasterView, EngineError> {
+    let take = state.library()?.get(&id).ok_or_else(|| err(format!("unknown take '{id}'")))?;
+    let src = variant_path(&take, input.variant)?;
+    let rev = state.edit_rev.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let (cache, preview_dir, studio, ws) = (state.edit_cache.clone(), state.preview_dir.clone(), state.studio.clone(), state.ws());
+    let key = format!("{}-m{}", id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>(), input.variant);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (cfg, _) = studio.config(&ws)?;
+        let workflows = studio.catalog(&ws).workflows;
+        let audio = cache.decode(&src)?;
+        studio::master::master_view(&audio, &take, &cfg, &workflows, &input, (&preview_dir, &key, rev))
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(|e| EngineError::new("master", e, ""))
+}
+
 #[tauri::command]
 async fn trash_take(state: State<'_, AppState>, id: String) -> Result<bool, EngineError> {
     state.library()?.trash(&id).map_err(|e| err(e.to_string()))
@@ -391,6 +411,7 @@ pub fn run() {
             finalize_take,
             edit_open,
             edit_render,
+            master_preview,
             knob_table,
             set_setting,
             unset_setting,
