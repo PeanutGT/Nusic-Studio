@@ -57,6 +57,10 @@
 - 預設在 `postprocess.tone_presets`（可在工作區 config.json 覆寫），每個預設存成實際數值，之後改預設不會改變已存的編輯。品檢 `dull` 在母帶後仍存在時，建議修正會提供 `postprocess.dull_fix_tone`（預設 `bright`：高頻架 +4 dB @ 3.5 kHz）。
 - 編輯器顯示編輯後與原檔的「4 kHz 以上能量」百分比（和品檢 `dull` 同一個量測，門檻 1%）。
 
+## E5 實作（2026-12）
+
+- **AI 重畫（repaint）與翻奏（cover）**：編輯器選一段（至少 1 秒）重畫，或整首用新的 caption 翻奏；都是一般的佇列工作，產生新作品，原作品不動（`src-tauri/src/studio/aiedit.rs`、指令 `enqueue_ai_edit`）。來源是套用編輯清單後的版本（不含母帶），先寫成 24-bit WAV，開工時移進新作品資料夾成為 `source.wav`；worker 收到 `task: {type, src_audio, start, end, strength}`，照 ACE-Step 自己 UI 的做法送 `task_type`、`src_audio`、`instruction`（TASK_INSTRUCTIONS）、repaint 的 `repainting_start/end` 與 `chunk_mask_mode="explicit"`、cover 的 `audio_cover_strength`（預設 0.5）。這兩種任務 ACE-Step 不跑語言模型，所以不載入 LM；長度跟來源相同。新作品沿用來源的風格、BPM、調性、品質、生成參數與工作流程，作品庫標示「重畫自／翻奏自」。
+
 ## 待決事項
 
 1. 分軌用哪個模型、在 4GB 上的速度，尚未實測，E5 前先做小型實測。

@@ -69,6 +69,9 @@ impl Library {
                     "id": t["id"], "title": t["title"], "created": t["created"],
                     "style": spec["style"], "moods": spec.get("moods").cloned().unwrap_or(json!([])),
                     "duration": spec["duration"], "bpm": spec["bpm"], "key": spec["key"],
+                    // AI edit (E5): what it was made from
+                    "task": spec.get("task").cloned().unwrap_or(Value::Null),
+                    "caption": spec["caption"],
                     "engine": t["engine"], "quality": t["quality"],
                     "variants": t["variants"].as_array().map_or(0, Vec::len),
                     "finals": t["finals"].as_array().map_or(0, Vec::len),

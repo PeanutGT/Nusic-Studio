@@ -3,7 +3,7 @@
     <ace-python> ace_worker.py --serve              persistent: one JSON request per stdin line
     <ace-python> ace_worker.py --request req.json   one-shot (used by `engine.py generate --direct` and tests)
 
-Requests:  {"op":"generate","job":ID, ...}  {"op":"unload"}  {"op":"ping"}  {"op":"quit"}
+Requests:  {"op":"generate","job":ID, ..., "task"?: {"type":"repaint"|"cover","src_audio",start,end,strength}}  {"op":"unload"}  {"op":"ping"}  {"op":"quit"}
 Events (stdout, JSON lines, each with "job" when it belongs to one):
     phase {name, pct, detail}   name: loading_models | encoding | diffusing | decoding | writing
     warn {message, code?}       retry {reason, batch_size}
@@ -316,6 +316,8 @@ def make_plan(req: dict, installed: list[str], total_gb: float | None, warnings:
         p["lm_model"], p["thinking"] = None, False
     if not p.get("lm_model"):
         p["thinking"] = False
+    if (req.get("task") or {}).get("type") in ("repaint", "cover"):
+        p["thinking"] = False  # ACE-Step skips the LM for audio tasks: do not load it into VRAM
 
     # VRAM guard (docs/ARCHITECTURE.md 3.2)
     if req.get("vram_guard", True) and total_gb is not None:
@@ -403,6 +405,37 @@ def generate(req: dict) -> dict:
             "elapsed_s": round(time.time() - t0, 1)}
 
 
+# ACE-Step's task prompts (acestep/constants.py TASK_INSTRUCTIONS); GenerationParams defaults to the
+# text2music one, so audio tasks must set theirs.
+TASK_INSTRUCTIONS = {
+    "repaint": "Repaint the mask area based on the given conditions:",
+    "cover": "Generate audio semantic tokens based on the given conditions:",
+}
+
+
+def apply_task(gp: dict, task: dict) -> None:
+    """AI edit (Nusic Studio E5): turn a text2music request into repaint or cover of `src_audio`.
+
+    The LM is skipped for these tasks (ACE-Step conditions on the source audio directly) and the
+    duration follows the source, so `thinking` is off and `duration` is left to ACE-Step."""
+    kind = task["type"]
+    src = task.get("src_audio")
+    if not src or not Path(src).is_file():
+        raise JobError("missing_source", f"source audio not found: {src}")
+    try:
+        from acestep.constants import TASK_INSTRUCTIONS as ACE_INSTRUCTIONS  # type: ignore
+        instruction = ACE_INSTRUCTIONS.get(kind, TASK_INSTRUCTIONS[kind])
+    except Exception:  # noqa: BLE001 - older or newer layouts: fall back to the known text
+        instruction = TASK_INSTRUCTIONS[kind]
+    gp.update(task_type=kind, src_audio=str(src), instruction=instruction, thinking=False)
+    gp.pop("duration", None)
+    if kind == "repaint":
+        gp.update(repainting_start=float(task["start"]), repainting_end=float(task["end"]),
+                  chunk_mask_mode="explicit")  # what ACE-Step's own UI sends for Repaint
+    else:
+        gp["audio_cover_strength"] = float(task.get("strength", 0.5))
+
+
 def _run_once(req: dict, plan: dict, seeds: list[int]):
     GenerationParams, GenerationConfig, generate_music = SESSION.api[2], SESSION.api[3], SESSION.api[4]
     instrumental = bool(req.get("instrumental", True))
@@ -418,6 +451,9 @@ def _run_once(req: dict, plan: dict, seeds: list[int]):
                  "use_cot_language", "infer_method", "use_adg", "cfg_interval_start", "cfg_interval_end"):
         if plan.get(knob) is not None:
             gp[knob] = plan[knob]
+    task = req.get("task") or {}
+    if task.get("type") in ("repaint", "cover"):
+        apply_task(gp, task)
     gc_kwargs = dict(batch_size=len(seeds), seeds=seeds, use_random_seed=False, audio_format=plan.get("audio_format", "flac"))
     params = GenerationParams(**supported(GenerationParams, gp, "params"))
     config = GenerationConfig(**supported(GenerationConfig, gc_kwargs, "config"))

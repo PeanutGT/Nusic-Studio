@@ -165,3 +165,29 @@ fn rejects_a_spec_without_caption() {
     let (q, _rx) = queue(&ws, true);
     assert_eq!(q.submit(serde_json::json!({"style": "lofi"})).unwrap_err().code, "empty_caption");
 }
+
+#[test]
+fn an_ai_edit_job_keeps_its_source_and_sends_the_task_to_the_worker() {
+    use nusic_studio_lib::studio::aiedit::{self, AiEditInput, Task};
+    use nusic_studio_lib::studio::pipeline;
+    use nusic_studio_lib::studio::post::audio::Audio;
+    let ws = workspace("aiedit");
+    let (cfg, _) = studio().config(&ws).unwrap();
+    let src = aiedit::write_source(&Audio { sr: 48_000, frames: vec![[0.2, 0.2]; 48_000 * 3] }, &ws.join("cache").join("ai-src"), "s").unwrap();
+    let take = serde_json::json!({"title": "Rain", "spec": spec(&ws, "ok", "draft")});
+    let input = AiEditInput {
+        id: "rain".into(), variant: 1, ops: vec![], task: Task::Repaint, start: Some(0.5), end: Some(2.0),
+        caption: None, strength: None, variants: None, seed: Some(3),
+    };
+    let s = aiedit::build_spec(&take, &input, 3.0, &src).unwrap();
+    let p = pipeline::prepare(&cfg, &ws, &s, "low", Path::new("/ace"), "j1").unwrap();
+    assert!(p.out_dir.join("source.wav").is_file() && !src.exists());
+    assert_eq!(p.request["task"]["type"], "repaint");
+    assert_eq!(p.request["task"]["src_audio"], p.out_dir.join("source.wav").to_string_lossy().as_ref());
+    assert_eq!((p.request["task"]["start"].as_f64(), p.request["task"]["end"].as_f64()), (Some(0.5), Some(2.0)));
+    assert_eq!(p.request["params"]["duration"].as_f64(), Some(3.0));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(p.out_dir.join("spec.json")).unwrap()).unwrap();
+    assert_eq!(saved["task"]["src_file"], "source.wav");
+    assert_eq!(saved["task"]["source"]["take"], "rain");
+    let _ = std::fs::remove_dir_all(&ws);
+}

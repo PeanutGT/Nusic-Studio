@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import Editor from "./Editor";
+import { fmtTime } from "./editText";
 import { t } from "./i18n";
 import Issues from "./Issues";
 import { masterLabel } from "./Master";
@@ -167,6 +168,13 @@ export default function Library({
                   .filter(Boolean)
                   .join(" · ")}
               </span>
+              {k.task && (
+                <span className="chip small-text ai-source">
+                  {k.task.type === "repaint"
+                    ? t.ai.fromRepaint(k.task.source.title, k.task.source.variant, fmtTime(k.task.start ?? 0), fmtTime(k.task.end ?? 0))
+                    : t.ai.fromCover(k.task.source.title, k.task.source.variant, k.task.strength ?? 0.5)}
+                </span>
+              )}
             </div>
             <code className="small-text">{k.dir}</code>
             <ul className="variants small-text">
