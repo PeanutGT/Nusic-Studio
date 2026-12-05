@@ -2,7 +2,7 @@
 
 本機 AI 音樂工作室桌面 app（Windows + NVIDIA）。由 [music-studio skill](https://github.com/PeanutGT/NutsSkills/tree/main/skills/music-studio) 重寫而來：Tauri 2（Rust）+ React，Python 只負責執行 ACE-Step。
 
-> 目前是 **A3 後製與品檢**（E1 聽與剪的基礎開發中）：每次生成後自動檢查每個版本（爆音、咔噠聲、中間靜音、斷尾、幾乎無聲、音量太小、發悶），作品庫可以挑一個版本照工作流程後製並匯出 wav／flac／mp3／ogg；響度是一次線性增益（EBU R128 量測，真峰值上限保留 0.5 dB 餘裕），不壓縮動態。音訊全部在 Rust 處理，不需要 ffmpeg。介面仍是精簡版，完整介面在 A4。
+> 目前是 **A3 後製與品檢**（E1 聽與剪的基礎已合併）：每次生成後自動檢查每個版本（爆音、咔噠聲、中間靜音、斷尾、幾乎無聲、音量太小、發悶），作品庫可以挑一個版本照工作流程後製並匯出 wav／flac／mp3／ogg；響度是一次線性增益（EBU R128 量測，真峰值上限保留 0.5 dB 餘裕），不壓縮動態。音訊全部在 Rust 處理，不需要 ffmpeg。介面仍是精簡版，完整介面在 A4。
 
 ## 里程碑
 
