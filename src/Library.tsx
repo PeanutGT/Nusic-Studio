@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Editor from "./Editor";
 import { t } from "./i18n";
 import Issues from "./Issues";
@@ -76,28 +76,77 @@ function Export({
 export default function Library({
   takes,
   presets,
+  focus,
   onTrash,
   onChanged,
 }: {
   takes: Take[];
   presets: LoudnessPreset[];
+  /** A take to open and scroll to (from the queue dock). */
+  focus: { id: string } | null;
   onTrash: (id: string) => void;
   onChanged: () => void;
 }) {
   const [open, setOpen] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
+  const [query, setQuery] = useState("");
+  const [favOnly, setFavOnly] = useState(false);
+  const list = useRef<HTMLUListElement>(null);
   const toggle = (id: string) => {
     setEditing(null);
     setOpen((cur) => (cur === id ? null : id));
   };
+  useEffect(() => {
+    if (!focus) return;
+    setQuery("");
+    setFavOnly(false);
+    setEditing(null);
+    setOpen(focus.id);
+    window.setTimeout(() => list.current?.querySelector(`[data-take="${CSS.escape(focus.id)}"]`)?.scrollIntoView({ block: "start" }), 50);
+  }, [focus]);
+  const favorite = async (k: Take) => {
+    await invoke("annotate_take", { id: k.id, fields: { favorite: !k.favorite } }).catch(() => {});
+    onChanged();
+  };
+  const q = query.trim().toLowerCase();
+  const shown = takes.filter(
+    (k) =>
+      (!favOnly || k.favorite) &&
+      (!q || [k.title, k.style, k.key, ...(k.moods ?? [])].some((x) => x && String(x).toLowerCase().includes(q))),
+  );
   return (
     <section className="card">
       <h2>{t.libraryTitle}</h2>
+      {takes.length > 0 && (
+        <div className="row">
+          <input
+            className="grow"
+            type="search"
+            value={query}
+            placeholder={t.searchPlaceholder}
+            aria-label={t.search}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <button className={favOnly ? "chip on" : "chip"} aria-pressed={favOnly} onClick={() => setFavOnly(!favOnly)}>
+            {t.favOnly}
+          </button>
+        </div>
+      )}
       {takes.length === 0 && <p className="muted">{t.libraryEmpty}</p>}
-      <ul className="takes">
-        {takes.map((k) => (
-          <li key={k.id}>
+      {takes.length > 0 && shown.length === 0 && <p className="muted">{t.noMatch}</p>}
+      <ul className="takes" ref={list}>
+        {shown.map((k) => (
+          <li key={k.id} data-take={k.id} className={focus?.id === k.id ? "focused" : undefined}>
             <div>
+              <button
+                className="star"
+                aria-pressed={k.favorite}
+                aria-label={k.favorite ? t.unfavorite : t.favorite}
+                title={k.favorite ? t.unfavorite : t.favorite}
+                onClick={() => favorite(k)}
+              >
+                {k.favorite ? "★" : "☆"}
+              </button>{" "}
               <strong>{k.title}</strong>{" "}
               <span className="muted small-text">
                 {[k.created?.replace("T", " "), k.quality && (t.qualityNames[k.quality] ?? k.quality), k.bpm && `${k.bpm} BPM`, k.key]
