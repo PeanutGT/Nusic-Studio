@@ -57,7 +57,11 @@
 - 預設在 `postprocess.tone_presets`（可在工作區 config.json 覆寫），每個預設存成實際數值，之後改預設不會改變已存的編輯。品檢 `dull` 在母帶後仍存在時，建議修正會提供 `postprocess.dull_fix_tone`（預設 `bright`：高頻架 +4 dB @ 3.5 kHz）。
 - 編輯器顯示編輯後與原檔的「4 kHz 以上能量」百分比（和品檢 `dull` 同一個量測，門檻 1%）。
 
+## E5 實作（2026-12）
+
+- **分軌**：demucs 4.1.0（htdemucs，可選 htdemucs_ft），做成外掛：`uv pip install --python <ACE-Step 的 Python> --target <引擎資料夾>/stems/site --no-deps demucs julius lameenc sphn`，約 80 MB，沿用 ACE-Step 環境的 PyTorch，不必再裝一份 4 GB 的 PyTorch（`src-tauri/src/studio/stems.rs`、`resources/stems_worker.py`）。來源是套用編輯清單後的版本；結果是一個新作品，四個版本依序是鼓、貝斯、其他、人聲（48 kHz FLAC，經過自動品檢），所以編輯器、混音與匯出都能直接用；可一鍵開一個四軌的新混音。運算「自動」在顯存剩 1.5 GB 以上用 GPU，生成進行中改用 CPU。MSI（RTX 3050 4GB、i5-12450H）實測 120 秒曲子：htdemucs GPU 20.7 秒（多用約 0.9 GB 顯存）、CPU 52.7 秒；htdemucs_ft GPU 34.1 秒。模型第一次使用時從 Hugging Face 下載（htdemucs 84 MB）。
+
 ## 待決事項
 
-1. 分軌用哪個模型、在 4GB 上的速度，尚未實測，E5 前先做小型實測。
+1. ~~分軌用哪個模型、在 4GB 上的速度~~：demucs htdemucs，已在 MSI 實測（見 E5 實作）。
 2. repaint 在 4GB 上的耗時與品質尚未實測；worker 需要新增任務類型。

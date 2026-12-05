@@ -163,9 +163,11 @@ export type Take = {
   variants: number;
   dir: string;
   files: string[];
-  checks: { index: number; file: string; qc: Issue[] | null }[];
+  checks: { index: number; file: string; qc: Issue[] | null; stem?: string | null }[];
   exports: TakeExport[];
   picked: number | null;
+  /** Set when the take was made from another one (E5 stems). */
+  task?: { type: string; source: { take: string; variant: number; title: string }; model?: string; device?: string } | null;
 };
 
 /** One non-destructive edit. Times are seconds on the timeline as it is when the op runs. */
@@ -176,6 +178,21 @@ export type EditOp =
   | { op: "fade_out"; secs: number }
   | { op: "gain"; db: number; start: number | null; end: number | null }
   | ({ op: "eq" } & EqSettings);
+
+/** Stem separation state (E5). */
+export type StemsStatus = {
+  state: "idle" | "installing" | "running" | "done" | "failed" | "cancelled";
+  installed: boolean;
+  phase: string;
+  pct: number;
+  source: string | null;
+  take_id: string | null;
+  device: string | null;
+  model: string | null;
+  elapsed_s: number | null;
+  error: string | null;
+  log: string[];
+};
 
 /** EQ (milestone E4): low cut, low shelf, middle bell, high shelf, high cut. Cuts at 0 Hz are off. */
 export type EqSettings = {

@@ -41,6 +41,7 @@ struct AppState {
     worker_script: PathBuf,
     setup: setup::Setup,
     setup_layout: setup::Layout,
+    stems: studio::stems::Stems,
 }
 
 fn lock_settings(s: &Mutex<Settings>) -> Settings {
@@ -280,6 +281,74 @@ async fn mix_delete(state: State<'_, AppState>, id: String) -> Result<bool, Engi
     studio::mix::delete(&state.ws(), &id).map_err(|e| EngineError::new("mix", e, ""))
 }
 
+// ---- stem separation (E5) ------------------------------------------------------------------
+
+fn stems_site(state: &AppState) -> PathBuf {
+    studio::stems::site_dir(&state.setup_layout.root)
+}
+
+/// ACE-Step's Python as one executable (the add-on is built for it and runs with it).
+fn ace_python(state: &AppState) -> Result<Vec<String>, EngineError> {
+    let s = state.settings();
+    let (_, ace_dir) = launch_for(&s, &state.worker_script)?;
+    engine::python::find_ace_python(&ace_dir).ok_or_else(|| EngineError::new("no_python", "cannot find ACE-Step's Python", ""))
+}
+
+#[tauri::command]
+fn stems_status(state: State<AppState>) -> studio::stems::Status {
+    state.stems.status(&stems_site(&state))
+}
+
+/// Install the demucs add-on (about 80 MB) next to the engine, built for ACE-Step's Python.
+#[tauri::command]
+async fn stems_install(state: State<'_, AppState>) -> Result<(), EngineError> {
+    let py = ace_python(&state)?;
+    if py.len() != 1 {
+        return Err(EngineError::new("no_python", "ACE-Step has no Python environment yet (.venv); generate once, then install", ""));
+    }
+    let bundled = state.setup_layout.uv_dir().join(if cfg!(windows) { "uv.exe" } else { "uv" });
+    let uv = if bundled.is_file() { Some(bundled) } else { engine::python::find_on_path("uv") }
+        .ok_or_else(|| EngineError::new("uv_missing", "uv was not found", "install uv (https://docs.astral.sh/uv/) and put it on PATH"))?;
+    state.stems.install(uv, PathBuf::from(&py[0]), stems_site(&state)).map_err(|e| EngineError::new("stems", e, ""))
+}
+
+/// Separate a variant (with its edits) into drums, bass, other and vocals as a new take.
+#[tauri::command]
+async fn stems_start(state: State<'_, AppState>, input: studio::stems::StemsInput) -> Result<(), EngineError> {
+    let python = ace_python(&state)?;
+    let take = state.library()?.get(&input.id).ok_or_else(|| err(format!("unknown take '{}'", input.id)))?;
+    let path = variant_path(&take, input.variant)?;
+    let ws = state.ws();
+    let (cfg, _) = state.studio.config(&ws).map_err(err)?;
+    let cache = state.edit_cache.clone();
+    let ops = input.ops.clone();
+    let source = tauri::async_runtime::spawn_blocking(move || studio::stems::edited_source(&cache, &path, &ops))
+        .await
+        .map_err(|e| err(e.to_string()))?
+        .map_err(|e| EngineError::new("stems", e, ""))?;
+    let mut input = input;
+    // a generation holds the GPU: separate on the CPU meanwhile rather than compete for VRAM
+    if input.device.as_deref().unwrap_or("auto") == "auto" && state.queue.view().current.is_some() {
+        input.device = Some("cpu".into());
+    }
+    let job = studio::stems::Job {
+        python,
+        script: state.worker_script.with_file_name("stems_worker.py"),
+        site: stems_site(&state),
+        out_root: studio::pipeline::output_root(&cfg, &ws),
+        ws,
+        take,
+        source,
+        input,
+    };
+    state.stems.start(job).map_err(|e| EngineError::new("stems", e, ""))
+}
+
+#[tauri::command]
+fn stems_cancel(state: State<AppState>) {
+    state.stems.cancel();
+}
+
 /// Save the mix, render it (master included), measure it and write a preview to play.
 #[tauri::command]
 async fn mix_render(state: State<'_, AppState>, mix: studio::mix::Mix) -> Result<studio::mix::MixView, EngineError> {
@@ -452,7 +521,7 @@ pub fn run() {
             let setup_layout = setup::Layout { root: app.path().app_local_data_dir()?.join("engine") };
             let preview_dir = app.path().app_cache_dir()?.join("preview");
             let _ = std::fs::remove_dir_all(&preview_dir); // previews are throwaway; start clean
-            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), mix_cache: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script, setup, setup_layout });
+            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), mix_cache: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script, setup, setup_layout, stems: Default::default() });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -482,6 +551,10 @@ pub fn run() {
             mix_delete,
             mix_render,
             mix_export,
+            stems_status,
+            stems_install,
+            stems_start,
+            stems_cancel,
             knob_table,
             set_setting,
             unset_setting,

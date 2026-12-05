@@ -69,6 +69,8 @@ impl Library {
                     "id": t["id"], "title": t["title"], "created": t["created"],
                     "style": spec["style"], "moods": spec.get("moods").cloned().unwrap_or(json!([])),
                     "duration": spec["duration"], "bpm": spec["bpm"], "key": spec["key"],
+                    // made from another take (E5)
+                    "task": spec.get("task").cloned().unwrap_or(Value::Null),
                     "engine": t["engine"], "quality": t["quality"],
                     "variants": t["variants"].as_array().map_or(0, Vec::len),
                     "finals": t["finals"].as_array().map_or(0, Vec::len),
@@ -80,7 +82,8 @@ impl Library {
                     "files": t["variants"].as_array().into_iter().flatten().map(|v| v["file"].clone()).collect::<Vec<_>>(),
                     // automatic check per variant, and the finished exports (A3)
                     "checks": t["variants"].as_array().into_iter().flatten()
-                        .map(|v| json!({"index": v["index"], "file": v["file"], "qc": v.get("qc").cloned().unwrap_or(Value::Null)}))
+                        .map(|v| json!({"index": v["index"], "file": v["file"], "qc": v.get("qc").cloned().unwrap_or(Value::Null),
+                                        "stem": v.get("stem").cloned().unwrap_or(Value::Null)}))
                         .collect::<Vec<_>>(),
                     "exports": t["finals"].as_array().into_iter().flatten()
                         .map(|f| json!({"variant": f["variant"], "base": f["base"], "created": f["created"], "files": f["files"],

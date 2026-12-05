@@ -4,6 +4,7 @@ import { t } from "./i18n";
 import Issues from "./Issues";
 import MasterPanel, { useMaster } from "./Master";
 import { fmtTime, opText } from "./editText";
+import Stems from "./Stems";
 import ToneEditor from "./Tone";
 import { errorText, type EditOp, type EditView, type EqSettings, type LoudnessPreset, type MasterSel, type Take, type TonePreset } from "./types";
 
@@ -119,6 +120,7 @@ export default function Editor({
   onMaster,
   onClose,
   onState,
+  onTakesChanged,
 }: {
   take: Take;
   presets: LoudnessPreset[];
@@ -130,6 +132,8 @@ export default function Editor({
   onClose: () => void;
   /** Reports the variant and edit list in the editor, so the export can use them. */
   onState: (variant: number, ops: EditOp[]) => void;
+  /** A new take was made from this one (stems, E5). */
+  onTakesChanged?: () => void;
 }) {
   const [variant, setVariant] = useState<number>(take.picked ?? take.checks[0]?.index ?? 1);
   const [view, setView] = useState<EditView | null>(null);
@@ -386,7 +390,7 @@ export default function Editor({
               aria-pressed={c.index === variant}
               onClick={() => pick(n + 1)}
             >
-              {t.variant(c.index)}
+              {c.stem ? (t.stems.names[c.stem] ?? c.stem) : t.variant(c.index)}
             </button>
           ))}
         </div>
@@ -527,6 +531,13 @@ export default function Editor({
           ))
         )}
       </div>
+
+      <details className="tone-section">
+        <summary>
+          <h4>{t.stems.title}</h4>
+        </summary>
+        <Stems take={take} variant={variant} ops={ops} disabled={!ready} onDone={onTakesChanged} />
+      </details>
 
       <details className="tone-section" open={toneOpen} onToggle={(e) => setToneOpen(e.currentTarget.open)}>
         <summary>

@@ -1270,3 +1270,20 @@ button.ms.on {
 .tone p {
   margin: 6px 0 0;
 }
+
+/* Stem separation (E5) */
+.stems progress {
+  width: min(100%, 360px);
+}
+.stems pre.log {
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.ai-source {
+  margin-left: 6px;
+}
+.stems .row.tools .field {
+  flex-direction: row;
+  align-items: center;
+}
