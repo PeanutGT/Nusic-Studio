@@ -31,6 +31,7 @@ pub fn app_info() -> AppInfo {
 struct AppState {
     edit_cache: Arc<studio::edit::Cache>,
     edit_rev: std::sync::atomic::AtomicU64,
+    mix_cache: Arc<studio::mix::SourceCache>,
     preview_dir: PathBuf,
     engine: Engine,
     queue: Queue,
@@ -249,6 +250,69 @@ async fn master_preview(state: State<'_, AppState>, id: String, input: studio::m
     .map_err(|e| EngineError::new("master", e, ""))
 }
 
+/// Load (or reuse) the edited variants a mix plays (call off the async runtime: it decodes).
+fn mix_sources(lib: &Library, cache: &studio::mix::SourceCache, mix: &studio::mix::Mix) -> Result<studio::mix::Sources, String> {
+    studio::mix::load_sources(mix, cache, |take, variant| {
+        let t = lib.get(take)?;
+        Some((variant_path(&t, variant).ok()?, PathBuf::from(t["dir"].as_str()?)))
+    })
+}
+
+/// Saved mixes (E3), newest first.
+#[tauri::command]
+async fn mix_list(state: State<'_, AppState>) -> Result<Vec<Value>, EngineError> {
+    Ok(studio::mix::list(&state.ws()))
+}
+
+#[tauri::command]
+async fn mix_get(state: State<'_, AppState>, id: String) -> Result<studio::mix::Mix, EngineError> {
+    studio::mix::load(&state.ws(), &id).map_err(|e| EngineError::new("mix", e, ""))
+}
+
+/// Save a mix; a mix without an id gets one.
+#[tauri::command]
+async fn mix_save(state: State<'_, AppState>, mix: studio::mix::Mix) -> Result<studio::mix::Mix, EngineError> {
+    studio::mix::save(&state.ws(), &mix).map_err(|e| EngineError::new("mix", e, ""))
+}
+
+#[tauri::command]
+async fn mix_delete(state: State<'_, AppState>, id: String) -> Result<bool, EngineError> {
+    studio::mix::delete(&state.ws(), &id).map_err(|e| EngineError::new("mix", e, ""))
+}
+
+/// Save the mix, render it (master included), measure it and write a preview to play.
+#[tauri::command]
+async fn mix_render(state: State<'_, AppState>, mix: studio::mix::Mix) -> Result<studio::mix::MixView, EngineError> {
+    let ws = state.ws();
+    let mix = studio::mix::save(&ws, &mix).map_err(|e| EngineError::new("mix", e, ""))?;
+    let rev = state.edit_rev.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let (studio, preview_dir, lib, cache) = (state.studio.clone(), state.preview_dir.clone(), state.library()?, state.mix_cache.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let (cfg, _) = studio.config(&ws)?;
+        let srcs = mix_sources(&lib, &cache, &mix)?;
+        studio::mix::mix_view(&mix, &srcs, &cfg, (&preview_dir, &format!("{}-mix", mix.id), rev))
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(|e| EngineError::new("mix", e, ""))
+}
+
+/// Write the mix (and optionally one stem per audible track) into `<workspace>/mixes/<id>/`.
+#[tauri::command]
+async fn mix_export(state: State<'_, AppState>, mix: studio::mix::Mix, input: studio::mix::ExportInput) -> Result<Value, EngineError> {
+    let ws = state.ws();
+    let mix = studio::mix::save(&ws, &mix).map_err(|e| EngineError::new("mix", e, ""))?;
+    let (studio, lib, cache) = (state.studio.clone(), state.library()?, state.mix_cache.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let (cfg, _) = studio.config(&ws)?;
+        let srcs = mix_sources(&lib, &cache, &mix)?;
+        studio::mix::export(&ws, &mix, &srcs, &cfg, &input)
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(|e| EngineError::new("mix", e, ""))
+}
+
 #[tauri::command]
 async fn trash_take(state: State<'_, AppState>, id: String) -> Result<bool, EngineError> {
     state.library()?.trash(&id).map_err(|e| err(e.to_string()))
@@ -388,7 +452,7 @@ pub fn run() {
             let setup_layout = setup::Layout { root: app.path().app_local_data_dir()?.join("engine") };
             let preview_dir = app.path().app_cache_dir()?.join("preview");
             let _ = std::fs::remove_dir_all(&preview_dir); // previews are throwaway; start clean
-            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script, setup, setup_layout });
+            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), mix_cache: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script, setup, setup_layout });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -412,6 +476,12 @@ pub fn run() {
             edit_open,
             edit_render,
             master_preview,
+            mix_list,
+            mix_get,
+            mix_save,
+            mix_delete,
+            mix_render,
+            mix_export,
             knob_table,
             set_setting,
             unset_setting,

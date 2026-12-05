@@ -123,12 +123,20 @@ pub fn render(src: &Audio, ops: &[EditOp]) -> Result<Audio, String> {
 
 /// Waveform summary: `buckets` pairs of (min, max) of the channel mean, for drawing.
 pub fn peaks(a: &Audio, buckets: usize) -> Vec<[f32; 2]> {
-    let n = a.len();
-    let buckets = buckets.clamp(1, n.max(1));
+    peaks_of(&a.frames, buckets)
+}
+
+/// `peaks` over a slice of frames (a mix clip draws only the part of its source it plays).
+pub fn peaks_of(frames: &[[f32; 2]], buckets: usize) -> Vec<[f32; 2]> {
+    let n = frames.len();
+    if n == 0 {
+        return vec![];
+    }
+    let buckets = buckets.clamp(1, n);
     (0..buckets)
         .map(|b| {
             let (lo, hi) = (b * n / buckets, ((b + 1) * n / buckets).max(b * n / buckets + 1).min(n));
-            a.frames[lo..hi].iter().fold([f32::MAX, f32::MIN], |m, f| {
+            frames[lo..hi].iter().fold([f32::MAX, f32::MIN], |m, f| {
                 let v = (f[0] + f[1]) / 2.0;
                 [m[0].min(v), m[1].max(v)]
             })

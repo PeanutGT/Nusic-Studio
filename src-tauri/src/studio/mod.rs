@@ -8,6 +8,7 @@ pub mod config;
 pub mod edit;
 pub mod json;
 pub mod master;
+pub mod mix;
 pub mod pipeline;
 pub mod plan;
 pub mod post;
