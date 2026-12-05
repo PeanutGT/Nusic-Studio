@@ -356,6 +356,21 @@ export const zhTW = {
     reopen: "重新執行安裝精靈",
   },
 
+  update: {
+    title: "更新",
+    available: (v: string, cur: string) => `有新版本 ${v}（目前 ${cur}）`,
+    install: "下載並安裝",
+    later: "稍後",
+    notes: "更新內容",
+    confirmRunning: (n: number) => `佇列裡還有 ${n} 首在生成或等待。安裝會關閉程式並中斷生成，要繼續嗎？`,
+    failed: "更新失敗：",
+    auto: "啟動時自動檢查更新",
+    check: "檢查更新",
+    checking: "檢查中…",
+    upToDate: "已是最新版本",
+    checkFailed: "無法檢查更新：",
+  },
+
   errors: {
     ace_dir_unset: "請先在「引擎設定」填 ACE-Step 資料夾並儲存。",
     ace_dir_invalid: "這個資料夾不是 ACE-Step（找不到 acestep 子資料夾）。",

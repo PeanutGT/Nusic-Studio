@@ -6,6 +6,7 @@ import Create from "./Create";
 import Library from "./Library";
 import QueueDock from "./QueueDock";
 import Settings from "./Settings";
+import { UpdateBanner, autoCheckEnabled, findUpdate, type Update } from "./Update";
 import Setup, { type SetupCheck, type SetupView } from "./Setup";
 import { errorText, type Overview, type QueueView, type Take } from "./types";
 import "./App.css";
@@ -36,6 +37,8 @@ export default function App() {
   const [actionError, setActionError] = useState("");
   // First-run wizard: shown while the engine is not set up, unless the person chose to skip it.
   const [setup, setSetup] = useState<"checking" | "show" | "hide">("checking");
+  const [update, setUpdate] = useState<Update | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
 
   const loadOverview = useCallback(() => {
     invoke<Overview>("studio_overview").then(
@@ -55,6 +58,8 @@ export default function App() {
       ([c, v]) => setSetup(v.running || (!c.engine_ready && localStorage.getItem(SKIP_KEY) !== "1") ? "show" : "hide"),
       () => setSetup("hide"),
     );
+    // Offline or no release yet: stay quiet, the Settings page can check by hand.
+    if (autoCheckEnabled()) findUpdate().then(setUpdate, () => {});
   }, []);
 
   useEffect(() => {
@@ -173,10 +178,22 @@ export default function App() {
             </ul>
           </section>
         )}
+        {update && !updateDismissed && (
+          <UpdateBanner update={update} current={info?.version ?? ""} running={running} onDismiss={() => setUpdateDismissed(true)} />
+        )}
         {actionError && <p className="error">{actionError}</p>}
 
         {view === "settings" ? (
-          <Settings overview={overview} onChanged={settingsChanged} onOpenSetup={() => setSetup("show")} />
+          <Settings
+            overview={overview}
+            onChanged={settingsChanged}
+            onOpenSetup={() => setSetup("show")}
+            version={info?.version ?? ""}
+            onUpdateFound={(u) => {
+              setUpdate(u);
+              setUpdateDismissed(false);
+            }}
+          />
         ) : !overview ? (
           <p className="muted">{t.loading}</p>
         ) : view === "create" ? (

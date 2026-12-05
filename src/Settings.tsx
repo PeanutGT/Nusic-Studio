@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import { t } from "./i18n";
+import { UpdateSection, type Update } from "./Update";
 import { KnobInput, fmtVal, layerLabel, layerRank, parseKnob, rangeOf } from "./knobs";
 import { errorText, type ConfigView, type Knob, type KnobTable, type KnobValue, type Overview, type Style } from "./types";
 
@@ -496,10 +497,23 @@ function StyleSection({ overview, onSaved }: { overview: Overview; onSaved: () =
 }
 
 /** Engine folders first (they work even when the workspace config cannot be read), then the workspace settings. */
-export default function Settings({ overview, onChanged, onOpenSetup }: { overview: Overview | null; onChanged: () => void; onOpenSetup: () => void }) {
+export default function Settings({
+  overview,
+  onChanged,
+  onOpenSetup,
+  version,
+  onUpdateFound,
+}: {
+  overview: Overview | null;
+  onChanged: () => void;
+  onOpenSetup: () => void;
+  version: string;
+  onUpdateFound: (u: Update) => void;
+}) {
   return (
     <div className="settings">
       <EngineSection onSaved={onChanged} onOpenSetup={onOpenSetup} />
+      <UpdateSection current={version} onFound={onUpdateFound} />
       {overview && (
         <>
           <CommonSection overview={overview} onSaved={onChanged} />
