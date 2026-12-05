@@ -197,6 +197,8 @@ export type StemsStatus = {
   error: string | null;
   log: string[];
 };
+/** A saved version of a mix or edit list (E5). */
+export type VersionInfo = { n: number; saved_at: string; label: string; auto: boolean; summary: { tracks?: number; clips?: number; edits?: number } | null };
 /** Tempo, beat grid and key detected in a variant (E5). */
 export type Musical = { bpm: number | null; beat_strength: number | null; beats: number[]; keys: { key: string; r: number }[] };
 
