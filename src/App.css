@@ -874,3 +874,20 @@ tr.current td {
 .setup select {
   margin-left: 8px;
 }
+
+/* ---------- update banner ---------- */
+.update-banner {
+  border-left: 3px solid var(--accent);
+  padding: 8px 14px;
+  margin-bottom: 16px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.update-banner .row {
+  margin-bottom: 0;
+}
+.update-banner .spacer {
+  flex: 1;
+}
+.update-banner .bar {
+  margin: 8px 0 0;
+}

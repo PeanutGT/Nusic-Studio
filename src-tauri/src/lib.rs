@@ -334,6 +334,8 @@ fn setup_cancel(state: State<AppState>) -> bool {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let settings_path = app.path().app_config_dir()?.join("settings.json");
             let resources = app.path().resource_dir()?.join("resources");
@@ -418,5 +420,14 @@ mod tests {
     #[test]
     fn app_info_reports_crate_version() {
         assert_eq!(super::app_info().version, env!("CARGO_PKG_VERSION"));
+    }
+
+    /// The updater compares tauri.conf.json's version; the release tag and package.json must agree.
+    #[test]
+    fn versions_agree_across_manifests() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let pkg: serde_json::Value = serde_json::from_str(include_str!("../../package.json")).unwrap();
+        assert_eq!(conf["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(pkg["version"], env!("CARGO_PKG_VERSION"));
     }
 }

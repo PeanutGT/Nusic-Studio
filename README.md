@@ -2,7 +2,7 @@
 
 本機 AI 音樂工作室桌面 app（Windows + NVIDIA）。由 [music-studio skill](https://github.com/PeanutGT/NutsSkills/tree/main/skills/music-studio) 重寫而來：Tauri 2（Rust）+ React，Python 只負責執行 ACE-Step。
 
-> 目前是 **A4 完整介面**：建立／作品庫／設定三個分頁，底部是佇列。建立頁有樂器晶片、進階欄位、每首單獨的生成參數，右邊即時顯示會送給 ACE-Step 的 caption 與參數；設定頁有常用設定、風格庫編輯、所有生成參數的分層表。作品庫可以搜尋、加最愛，並沿用 E1 的波形、播放、版本 A/B 與非破壞編輯。後製與品檢（A3）照舊：響度是一次線性增益，不壓縮動態；音訊全部在 Rust 處理，不需要 ffmpeg。
+> 目前是 **A5 安裝與發佈**：安裝檔從 GitHub Releases 下載，第一次啟動有安裝精靈，自動下載 uv、ACE-Step 1.5、PyTorch 與模型並檢查顯示卡（可中斷後續傳，也可指定已裝好的 ACE-Step）；之後的新版本會在 app 裡提示並自動更新。A4 介面：建立／作品庫／設定三個分頁，底部是佇列。建立頁有樂器晶片、進階欄位、每首單獨的生成參數，右邊即時顯示會送給 ACE-Step 的 caption 與參數；設定頁有常用設定、風格庫編輯、所有生成參數的分層表。作品庫可以搜尋、加最愛，並沿用 E1 的波形、播放、版本 A/B 與非破壞編輯。後製與品檢（A3）照舊：響度是一次線性增益，不壓縮動態；音訊全部在 Rust 處理，不需要 ffmpeg。
 
 ## 里程碑
 
@@ -14,7 +14,7 @@
 | A3 | 後製與品檢：線性增益響度、品檢、匯出 | 🛠 已合併，待實測 |
 | E1 | 聽與剪的基礎：波形、播放、版本 A/B、區段選取、非破壞編輯清單＋復原／重做、調參即時試聽（作品庫試聽從 A4 移到這裡） | ✅ |
 | A4 | 完整介面：建立頁進階、佇列、設定頁參數表 | 🛠 已合併，待實測 |
-| A5 | 安裝與發佈：首次啟動精靈、安裝檔、Releases、自動更新 | ⬜ |
+| A5 | 安裝與發佈：首次啟動精靈、安裝檔、Releases、自動更新 | 🛠 已合併，待實測 |
 | E2 | 一鍵母帶：預設、前後響度／真峰值／品檢對照 | ⬜ A5 之後 |
 | E3 | 簡易多軌混音：2–8 軌、音量／聲相／靜音／獨奏、交叉淡化、混音與 stems 匯出 | ⬜ A5 之後 |
 | E4 | 預設效果組：EQ 與一鍵音色（溫暖、明亮、柔化高頻…） | ⬜ A5 之後 |
@@ -22,6 +22,14 @@
 | E6 | 完整 DAW 化：錄音、MIDI、外掛、頻譜圖等，開工前另做規劃 | ⬜ 最後 |
 
 🚧 開發中、🛠 已合併待 Peanut 實測、✅ 驗收通過。驗收條件沿用 NutsSkills `skills/music-studio/progress.md` 的「App 路線」，之後進度只記在這裡。E 系列（剪輯與混音）的範圍、順序與待決事項見 [docs/editing-mixing-plan.md](docs/editing-mixing-plan.md)。
+
+## 安裝
+
+1. 到 [Releases](https://github.com/PeanutGT/Nusic-Studio/releases/latest) 下載 `Nusic Studio_<版本>_x64-setup.exe` 執行。沒有程式碼簽章，第一次安裝 SmartScreen 會警告，按「其他資訊 → 仍要執行」。裝在目前使用者底下，不需要系統管理員權限。
+2. 第一次開啟會跑安裝精靈：選「自動安裝」（約需 25 GB，下載 ACE-Step、PyTorch 與模型）或「使用已經裝好的 ACE-Step」。中途關掉或失敗，再按一次會從中斷處繼續。
+3. 之後啟動時若有新版本，畫面上方會出現「下載並安裝」；也可以在「設定 → 更新」手動檢查。
+
+需求：Windows 10/11、NVIDIA 顯示卡（顯存 4 GB 以上）與新版驅動程式。
 
 ## 開發
 
@@ -39,13 +47,13 @@ cd src-tauri && cargo test
 | 路徑 | 內容 |
 |---|---|
 | `src/` | React + TypeScript 前端；介面字串集中在 `src/i18n/` |
-| `src-tauri/` | Rust 後端（Tauri 2）；`src/engine/` 啟動／監控／取消 Python worker；`src/studio/` 是從 skill 移植的設定、參數目錄、風格庫、規劃、佇列、作品庫；`src/studio/post/` 是後製、響度與品檢 |
+| `src-tauri/` | Rust 後端（Tauri 2）；`src/engine/` 啟動／監控／取消 Python worker；`src/setup/` 是首次啟動精靈的安裝流程；`src/studio/` 是從 skill 移植的設定、參數目錄、風格庫、規劃、佇列、作品庫；`src/studio/post/` 是後製、響度與品檢 |
 | `src-tauri/resources/defaults/` | 內建資料：設定、參數目錄、風格、情緒、流程、詞庫（取自 skill v3.7）。使用者的覆寫放在作品資料夾的 `config.json`、`styles/` 等，和 skill 相同 |
 | `src-tauri/resources/ace_worker.py` | 跑 ACE-Step 的常駐 worker（取自 skill v3.7，JSON lines 走 stdin／stdout） |
 | `golden/` | v3.7 skill 的對照資料，給 Rust 版對照測試用（見 `golden/README.md`） |
 | `tools/export_golden.py` | 從 skill 重新匯出對照資料 |
 
-CI（`.github/workflows/ci.yml`）在 Windows 上跑型別檢查、`cargo test`，並建置安裝檔，安裝檔可在該次 Actions 執行的 Artifacts 下載。
+CI（`.github/workflows/ci.yml`）在 Windows 上跑型別檢查、`cargo test`，並建置安裝檔，安裝檔可在該次 Actions 執行的 Artifacts 下載。發佈新版（打 tag → Releases → 自動更新）見 [docs/releasing.md](docs/releasing.md)。
 
 ## 授權
 
