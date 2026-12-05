@@ -175,7 +175,11 @@ export type EditOp =
   | { op: "fade_in"; secs: number }
   | { op: "fade_out"; secs: number }
   | { op: "gain"; db: number; start: number | null; end: number | null }
-  | ({ op: "eq" } & EqSettings);
+  | ({ op: "eq" } & EqSettings)
+  | { op: "volume"; points: AutoPoint[] };
+
+/** A volume-automation point (E5): seconds on the timeline it runs on, level in dB (-60 .. +12). */
+export type AutoPoint = { t: number; db: number };
 
 /** Tempo, beat grid and key detected in a variant (E5). */
 export type Musical = { bpm: number | null; beat_strength: number | null; beats: number[]; keys: { key: string; r: number }[] };
@@ -257,7 +261,7 @@ export type MixClip = {
   fade_in: number;
   fade_out: number;
 };
-export type MixTrack = { name: string; gain_db: number; pan: number; mute: boolean; solo: boolean; eq?: EqSettings | null; clips: MixClip[] };
+export type MixTrack = { name: string; gain_db: number; pan: number; mute: boolean; solo: boolean; eq?: EqSettings | null; automation?: AutoPoint[]; clips: MixClip[] };
 export type Mix = { id: string; name: string; tracks: MixTrack[]; master: { loudness: string | null; style: "natural" | "punch" } | null };
 export type MixSummary = { id: string; name: string; tracks: number; modified: string };
 /** What a clip actually plays: its length and fades after trimming and crossfades. */
