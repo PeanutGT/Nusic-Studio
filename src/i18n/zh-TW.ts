@@ -165,6 +165,16 @@ export const zhTW = {
     trackHint: "自動化在 EQ 之後、軌道音量與聲相之前，時間是混音時間軸。",
     points: (n: number) => `${n} 個點`,
   },
+  musical: {
+    detecting: "偵測速度與調性中…",
+    bpm: (bpm: number, strength: number | null) => `偵測 ${bpm.toFixed(1)} BPM${strength == null ? "" : `（拍點自相關 ${strength.toFixed(2)}）`}`,
+    key: (key: string, r: number, next: { key: string; r: number } | undefined) =>
+      `調性 ${key}（相關係數 ${r.toFixed(2)}${next ? `，次高 ${next.key} ${next.r.toFixed(2)}` : ""}）`,
+    none: "太短或太安靜，沒有速度與調性讀數",
+    spec: (bpm: number | null, key: string | null) => `生成設定：${bpm ? `${bpm} BPM` : "BPM 自動"}・${key || "調性自動"}`,
+    snap: "選取對齊拍點",
+    grid: "顯示拍點",
+  },
   tone: {
     title: "音色（EQ）",
     presets: "音色預設",

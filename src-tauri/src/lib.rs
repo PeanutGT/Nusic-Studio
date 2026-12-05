@@ -212,6 +212,23 @@ async fn edit_render(state: State<'_, AppState>, id: String, variant: i64, ops: 
     edit_view(&state, &take, &id, variant, ops, true).await
 }
 
+/// Tempo, beat grid and key of one variant as edited (milestone E5). Runs beside the editor's
+/// render so opening a take is not slowed down.
+#[tauri::command]
+async fn music_analyze(state: State<'_, AppState>, id: String, variant: i64, ops: Vec<studio::edit::EditOp>) -> Result<studio::post::musical::Musical, EngineError> {
+    let take = state.library()?.get(&id).ok_or_else(|| err(format!("unknown take '{id}'")))?;
+    let src = variant_path(&take, variant)?;
+    let cache = state.edit_cache.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let audio = cache.decode(&src)?;
+        let edited = if ops.is_empty() { None } else { Some(studio::edit::render(&audio, &ops)?) };
+        Ok::<_, String>(studio::post::musical::analyze(edited.as_ref().unwrap_or(&audio)))
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(|e| EngineError::new("analyze", e, ""))
+}
+
 async fn edit_view(state: &State<'_, AppState>, take: &Value, id: &str, variant: i64, ops: Vec<studio::edit::EditOp>, save: bool) -> Result<studio::edit::View, EngineError> {
     let src = variant_path(take, variant)?;
     let dir = PathBuf::from(take["dir"].as_str().unwrap_or(""));
@@ -475,6 +492,7 @@ pub fn run() {
             finalize_take,
             edit_open,
             edit_render,
+            music_analyze,
             master_preview,
             mix_list,
             mix_get,

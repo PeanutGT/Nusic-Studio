@@ -181,6 +181,9 @@ export type EditOp =
 /** A volume-automation point (E5): seconds on the timeline it runs on, level in dB (-60 .. +12). */
 export type AutoPoint = { t: number; db: number };
 
+/** Tempo, beat grid and key detected in a variant (E5). */
+export type Musical = { bpm: number | null; beat_strength: number | null; beats: number[]; keys: { key: string; r: number }[] };
+
 /** EQ (milestone E4): low cut, low shelf, middle bell, high shelf, high cut. Cuts at 0 Hz are off. */
 export type EqSettings = {
   /** The preset the values came from; null once a value is changed by hand. */
