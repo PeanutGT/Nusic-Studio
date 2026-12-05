@@ -65,6 +65,13 @@ function Band({
   onF: (v: number) => void;
   onDone: () => void;
 }) {
+  // arrow keys: one render after the keys stop, not one per press
+  const timer = useRef<number>(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const onKeyDone = () => {
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(onDone, 400);
+  };
   const [fDraft, setFDraft] = useState(String(f));
   useEffect(() => setFDraft(String(f)), [f]);
   const commitF = () => {
@@ -87,7 +94,7 @@ function Band({
         disabled={disabled}
         onChange={(e) => onDb(Number(e.target.value))}
         onPointerUp={onDone}
-        onKeyUp={onDone}
+        onKeyUp={onKeyDone}
         onDoubleClick={() => (onDb(0), onDone())}
       />
       <span className="mono small-text tone-db">{t.tone.db(db)}</span>
