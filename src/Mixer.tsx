@@ -1,0 +1,873 @@
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { fmtTime } from "./editText";
+import { t } from "./i18n";
+import {
+  errorText,
+  type LoudnessPreset,
+  type Mix,
+  type MixClip,
+  type MixClipView,
+  type MixExport,
+  type MixSummary,
+  type MixTrack,
+  type MixView,
+  type Take,
+} from "./types";
+
+const MAX_TRACKS = 8;
+const TRACK_DB: [number, number] = [-60, 12];
+const CLIP_DB: [number, number] = [-60, 24];
+/** Clip moves snap to this many seconds. */
+const SNAP = 0.05;
+const snap = (s: number) => Math.max(0, Math.round(s / SNAP) * SNAP);
+const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
+
+const newTrack = (n: number): MixTrack => ({ name: t.mix.defaultTrack(n), gain_db: 0, pan: 0, mute: false, solo: false, clips: [] });
+const hasClips = (m: Mix) => m.tracks.some((tr) => tr.clips.length > 0);
+const sameSource = (a: MixClip, b: MixClip) => a.take === b.take && a.variant === b.variant && a.offset === b.offset && a.length === b.length;
+
+type ClipRef = { track: number; clip: number };
+/** A drag from the library (a variant) or of a clip already on the timeline. */
+type Drag =
+  | { kind: "lib"; take: string; variant: number; label: string; x: number; y: number; moved: boolean }
+  | { kind: "clip"; ref: ClipRef; x0: number; start0: number; start: number; over: number; moved: boolean };
+
+/** Waveform of one clip with its fades shaded; `peaks` covers exactly what the clip plays. */
+function ClipWave({ view }: { view: MixClipView | null }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const [w, setW] = useState(0);
+  useEffect(() => {
+    const c = ref.current;
+    if (!c) return;
+    const ro = new ResizeObserver(() => setW(c.clientWidth));
+    ro.observe(c);
+    return () => ro.disconnect();
+  }, []);
+  useEffect(() => {
+    const c = ref.current;
+    if (!c || !view || !w) return;
+    const dpr = window.devicePixelRatio || 1;
+    const h = c.clientHeight;
+    c.width = Math.round(w * dpr);
+    c.height = Math.round(h * dpr);
+    const g = c.getContext("2d");
+    if (!g) return;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    const fg = getComputedStyle(c).getPropertyValue("--fg").trim() || "#888";
+    const p = view.peaks;
+    const n = p.length;
+    const mid = h / 2;
+    g.fillStyle = fg;
+    g.globalAlpha = 0.38;
+    for (let i = 0; i < w && n; i++) {
+      const b0 = Math.floor((i / w) * n);
+      const b1 = Math.max(b0 + 1, Math.floor(((i + 1) / w) * n));
+      let lo = 0;
+      let hi = 0;
+      for (let b = b0; b < b1 && b < n; b++) {
+        lo = Math.min(lo, p[b][0]);
+        hi = Math.max(hi, p[b][1]);
+      }
+      const top = mid - Math.min(1, hi) * (mid - 2);
+      const bot = mid - Math.max(-1, lo) * (mid - 2);
+      g.fillRect(i, top, 1, Math.max(1, bot - top));
+    }
+    // fades: a ramp line from the corner, like most editors draw them
+    const len = view.length || 1;
+    g.globalAlpha = 0.9;
+    g.strokeStyle = fg;
+    g.lineWidth = 1;
+    if (view.fade_in > 0) {
+      g.beginPath();
+      g.moveTo(0, h);
+      g.lineTo((view.fade_in / len) * w, 0);
+      g.stroke();
+    }
+    if (view.fade_out > 0) {
+      g.beginPath();
+      g.moveTo(w - (view.fade_out / len) * w, 0);
+      g.lineTo(w, h);
+      g.stroke();
+    }
+  }, [view, w]);
+  return <canvas ref={ref} className="clip-wave" aria-hidden="true" />;
+}
+
+/** Slider with its value as text beside it; reports every move and when the move ends. */
+function Slider({
+  label,
+  value,
+  min,
+  max,
+  step,
+  text,
+  onChange,
+  onReset,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  text: string;
+  onChange: (v: number) => void;
+  onReset: () => void;
+}) {
+  return (
+    <label className="mslider" title={label} onDoubleClick={onReset}>
+      <span className="sr-only">{label}</span>
+      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(Number(e.target.value))} />
+      <span className="mono small-text">{text}</span>
+    </label>
+  );
+}
+
+/** Number field that commits on blur or Enter, so typing "1." does not jump around. */
+function Num({ id, value, min, max, step, onCommit }: { id: string; value: number; min?: number; max?: number; step: number; onCommit: (v: number) => void }) {
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => setDraft(String(Math.round(value * 100) / 100)), [value]);
+  const commit = () => {
+    const v = Number(draft);
+    if (Number.isFinite(v) && v !== value) onCommit(clamp(v, min ?? -Infinity, max ?? Infinity));
+    else setDraft(String(Math.round(value * 100) / 100));
+  };
+  return (
+    <input
+      id={id}
+      type="number"
+      step={step}
+      min={min}
+      max={max}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => e.key === "Enter" && commit()}
+    />
+  );
+}
+
+/** Arrange take variants on 1–8 tracks, balance them and export the mix and per-track stems. */
+export default function Mixer({ takes, presets }: { takes: Take[]; presets: LoudnessPreset[] }) {
+  const [list, setList] = useState<MixSummary[] | null>(null);
+  const [hist, setHist] = useState<{ stack: Mix[]; at: number; tag: string } | null>(null);
+  const [view, setView] = useState<{ mix: Mix; view: MixView } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [selTrack, setSelTrack] = useState(0);
+  const [selClip, setSelClip] = useState<ClipRef | null>(null);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const [laneW, setLaneW] = useState(600);
+  const [pos, setPos] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [exportName, setExportName] = useState("");
+  const [stems, setStems] = useState(true);
+  const [exporting, setExporting] = useState(false);
+  const [exportNote, setExportNote] = useState("");
+  const audio = useRef<HTMLAudioElement>(null);
+  const lanes = useRef<HTMLDivElement>(null);
+  const req = useRef(0);
+  const at = useRef(0);
+  const resume = useRef<{ play: boolean } | null>(null);
+  const playingNow = useRef(false);
+  const span = useRef(30);
+
+  const mix = hist ? hist.stack[hist.at] : null;
+  const takeById = useMemo(() => new Map(takes.map((tk) => [tk.id, tk])), [takes]);
+
+  const refreshList = useCallback(() => {
+    invoke<MixSummary[]>("mix_list").then(setList, (e) => setErr(errorText(e)));
+  }, []);
+  useEffect(refreshList, [refreshList]);
+
+  const open = useCallback(async (id: string) => {
+    setErr("");
+    setView(null);
+    setSelClip(null);
+    setSelTrack(0);
+    setExportNote("");
+    try {
+      const m = await invoke<Mix>("mix_get", { id });
+      setHist({ stack: [m], at: 0, tag: "" });
+      setExportName(m.name);
+    } catch (e) {
+      setErr(errorText(e));
+    }
+  }, []);
+  // Open the newest mix once the list arrives.
+  const opened = useRef(false);
+  useEffect(() => {
+    if (!opened.current && list && list.length > 0) {
+      opened.current = true;
+      open(list[0].id);
+    }
+  }, [list, open]);
+
+  const create = async () => {
+    try {
+      const m = await invoke<Mix>("mix_save", {
+        mix: { id: "", name: t.mix.defaultName((list?.length ?? 0) + 1), tracks: [newTrack(1), newTrack(2)], master: null },
+      });
+      opened.current = true;
+      refreshList();
+      setHist({ stack: [m], at: 0, tag: "" });
+      setView(null);
+      setSelClip(null);
+      setExportName(m.name);
+      setExportNote("");
+    } catch (e) {
+      setErr(errorText(e));
+    }
+  };
+  const remove = async () => {
+    if (!mix || !window.confirm(t.mix.deleteConfirm)) return;
+    await invoke("mix_delete", { id: mix.id }).catch((e) => setErr(errorText(e)));
+    setHist(null);
+    setView(null);
+    const l = await invoke<MixSummary[]>("mix_list").catch(() => []);
+    setList(l);
+    if (l.length) open(l[0].id);
+  };
+
+  /** Change the mix. Changes with the same `tag` in a row (one slider drag) are one undo step. */
+  const change = (fn: (m: Mix) => Mix, tag = "") => {
+    setHist((h) => {
+      if (!h) return h;
+      const next = fn(structuredClone(h.stack[h.at]));
+      if (tag && tag === h.tag && h.at > 0) {
+        const stack = h.stack.slice(0, h.at + 1);
+        stack[h.at] = next;
+        return { stack, at: h.at, tag };
+      }
+      return { stack: [...h.stack.slice(0, h.at + 1), next], at: h.at + 1, tag };
+    });
+  };
+  const track = (i: number, fn: (tr: MixTrack) => void, tag = "") =>
+    change((m) => {
+      fn(m.tracks[i]);
+      return m;
+    }, tag);
+  const undo = () => hist && hist.at > 0 && setHist({ ...hist, at: hist.at - 1, tag: "" });
+  const redo = () => hist && hist.at < hist.stack.length - 1 && setHist({ ...hist, at: hist.at + 1, tag: "" });
+
+  // Render (and save) a moment after the last change; stale replies are dropped.
+  useEffect(() => {
+    if (!mix) return;
+    const n = ++req.current;
+    const timer = window.setTimeout(async () => {
+      setBusy(true);
+      try {
+        if (!hasClips(mix)) {
+          await invoke("mix_save", { mix });
+          if (n === req.current) setView(null);
+        } else {
+          const v = await invoke<MixView>("mix_render", { mix });
+          if (n === req.current) {
+            setView({ mix, view: v });
+            setErr("");
+          }
+        }
+      } catch (e) {
+        if (n === req.current) setErr(errorText(e));
+      } finally {
+        if (n === req.current) setBusy(false);
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [mix]);
+  // Keep the project list's names fresh.
+  const mixName = mix?.name;
+  useEffect(() => {
+    const id = window.setTimeout(refreshList, 600);
+    return () => window.clearTimeout(id);
+  }, [mixName, refreshList]);
+
+  /** What one clip plays, from the latest render when the clip is unchanged since. */
+  const clipView = (ti: number, ci: number): MixClipView | null => {
+    const c = mix?.tracks[ti]?.clips[ci];
+    const rc = view?.mix.tracks[ti]?.clips[ci];
+    if (!c || !rc || !sameSource(c, rc)) return null;
+    return view.view.clips[ti]?.[ci] ?? null;
+  };
+  const clipLen = (ti: number, ci: number) => {
+    const c = mix!.tracks[ti].clips[ci];
+    const v = clipView(ti, ci);
+    if (v?.found) return v.length;
+    return c.length ?? Math.max(1, (takeById.get(c.take)?.duration ?? 30) - c.offset);
+  };
+
+  // Timeline scale: the whole mix fits the lane width, with room to drag past the end.
+  const end = mix ? Math.max(0, ...mix.tracks.flatMap((tr, ti) => tr.clips.map((c, ci) => c.start + clipLen(ti, ci)))) : 0;
+  if (!drag) span.current = Math.max(30, Math.ceil((Math.max(end, view?.view.duration ?? 0) * 1.25) / 10) * 10);
+  const pps = laneW / span.current;
+
+  useEffect(() => {
+    const el = lanes.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      const lane = el.querySelector<HTMLElement>(".lane");
+      if (lane) setLaneW(lane.clientWidth);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [mix?.id, mix?.tracks.length]);
+
+  // ---- playback ----
+  const src = view ? convertFileSrc(view.view.preview) : null;
+  const dur = view?.view.duration ?? 0;
+  const lastSrc = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (lastSrc.current && src && lastSrc.current !== src) resume.current ??= { play: playingNow.current };
+    lastSrc.current = src;
+  }, [src]);
+  const seek = (s: number) => {
+    const v = clamp(s, 0, dur);
+    if (audio.current && !resume.current) audio.current.currentTime = v;
+    at.current = v;
+    setPos(v);
+  };
+  const toggle = () => {
+    const a = audio.current;
+    if (!a) return;
+    if (a.paused) a.play().catch((e) => setErr(errorText(e)));
+    else a.pause();
+  };
+  useEffect(() => {
+    if (!playing) return;
+    let raf = 0;
+    const tick = () => {
+      const a = audio.current;
+      if (a && !resume.current) setPos((at.current = a.currentTime));
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing]);
+  const onLoaded = () => {
+    const a = audio.current;
+    const r = resume.current;
+    resume.current = null;
+    if (!a) return;
+    a.currentTime = Math.min(at.current, a.duration || dur);
+    setPos((at.current = a.currentTime));
+    if (r?.play) a.play().catch(() => {});
+  };
+
+  // ---- clips ----
+  const addClip = (ti: number, take: string, variant: number, start: number | null) => {
+    if (!mix) return;
+    const s = start ?? Math.max(0, ...mix.tracks[ti].clips.map((c, ci) => c.start + clipLen(ti, ci)));
+    change((m) => {
+      m.tracks[ti].clips.push({ take, variant, start: snap(s), offset: 0, length: null, gain_db: 0, fade_in: 0, fade_out: 0 });
+      return m;
+    });
+    setSelClip({ track: ti, clip: mix.tracks[ti].clips.length });
+    setSelTrack(ti);
+  };
+  const removeClip = (r: ClipRef) => {
+    change((m) => {
+      m.tracks[r.track].clips.splice(r.clip, 1);
+      return m;
+    });
+    setSelClip(null);
+  };
+  /** Move a clip to the end of another track's list (or keep it on its own), optionally to a new start. */
+  const moveClip = (r: ClipRef, to: number, start?: number) => {
+    if (!mix) return;
+    change((m) => {
+      const [c] = m.tracks[r.track].clips.splice(r.clip, 1);
+      if (start !== undefined) c.start = start;
+      m.tracks[to].clips.push(c);
+      return m;
+    });
+    const n = mix.tracks[to].clips.length;
+    setSelClip({ track: to, clip: to === r.track ? n - 1 : n });
+  };
+  const setClip = (r: ClipRef, patch: Partial<MixClip>) =>
+    change((m) => {
+      Object.assign(m.tracks[r.track].clips[r.clip], patch);
+      return m;
+    });
+
+  const laneAt = (x: number, y: number): { track: number; sec: number } | null => {
+    const el = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-lane]");
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { track: Number(el.dataset.lane), sec: (x - r.left) / pps };
+  };
+
+  // Library drags follow the pointer over the whole window; the drop reads the latest state via a ref.
+  const dropLib = useRef<(e: PointerEvent) => void>(() => {});
+  dropLib.current = (e: PointerEvent) => {
+    const d = drag;
+    setDrag(null);
+    if (d?.kind !== "lib" || !mix) return;
+    const hit = laneAt(e.clientX, e.clientY);
+    if (hit) addClip(hit.track, d.take, d.variant, snap(hit.sec));
+    else if (!d.moved) addClip(Math.min(selTrack, mix.tracks.length - 1), d.take, d.variant, null);
+  };
+  const libDragging = drag?.kind === "lib";
+  useEffect(() => {
+    if (!libDragging) return;
+    const move = (e: PointerEvent) =>
+      setDrag((d) => (d?.kind === "lib" ? { ...d, x: e.clientX, y: e.clientY, moved: d.moved || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4 } : d));
+    const up = (e: PointerEvent) => dropLib.current(e);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    return () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+  }, [libDragging]);
+
+  const onClipDown = (e: ReactPointerEvent<HTMLDivElement>, ref: ClipRef) => {
+    if (e.button !== 0 || !mix) return;
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const start = mix.tracks[ref.track].clips[ref.clip].start;
+    setSelClip(ref);
+    setSelTrack(ref.track);
+    setDrag({ kind: "clip", ref, x0: e.clientX, start0: start, start, over: ref.track, moved: false });
+  };
+  const onClipMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (drag?.kind !== "clip") return;
+    if (!drag.moved && Math.abs(e.clientX - drag.x0) < 4) return;
+    const hit = laneAt(e.clientX, e.clientY);
+    setDrag({ ...drag, moved: true, start: snap(drag.start0 + (e.clientX - drag.x0) / pps), over: hit?.track ?? drag.over });
+  };
+  const onClipUp = () => {
+    if (drag?.kind !== "clip") return;
+    const d = drag;
+    setDrag(null);
+    if (!d.moved || !mix) return;
+    moveClip(d.ref, d.over, d.start);
+    setSelTrack(d.over);
+  };
+
+  // ---- keys ----
+  const keys = useRef({ toggle, undo, redo, del: () => {} });
+  keys.current = { toggle, undo, redo, del: () => selClip && removeClip(selClip) };
+  useEffect(() => {
+    const typing = (e: KeyboardEvent) => ["INPUT", "SELECT", "TEXTAREA"].includes((e.target as HTMLElement | null)?.tagName ?? "");
+    const down = (e: KeyboardEvent) => {
+      if (typing(e)) return;
+      const k = keys.current;
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      if (e.key === " ") {
+        e.preventDefault();
+        if (!e.repeat) k.toggle();
+      } else if (e.key === "Delete" || e.key === "Backspace") k.del();
+      else if (mod && key === "z") {
+        e.preventDefault();
+        if (e.shiftKey) k.redo();
+        else k.undo();
+      } else if (mod && key === "y") {
+        e.preventDefault();
+        k.redo();
+      }
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.key === " " && !typing(e)) e.preventDefault();
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+    };
+  }, []);
+
+  const doExport = async () => {
+    if (!mix) return;
+    setExporting(true);
+    setExportNote("");
+    try {
+      const r = await invoke<MixExport>("mix_export", { mix, input: { name: exportName || null, stems } });
+      setExportNote(t.mix.exported(r.dir, [...r.files, ...r.stems]) + `（${t.mix.readout(r.lufs, r.true_peak_db)}）`);
+    } catch (e) {
+      setExportNote(errorText(e));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  // ---- view ----
+  const sidebar = (
+    <aside className="mix-lib" aria-label={t.mix.library}>
+      <h4>{t.mix.library}</h4>
+      <p className="muted small-text">{t.mix.libraryHint}</p>
+      {takes.length === 0 && <p className="muted small-text">{t.mix.noTakes}</p>}
+      <ul>
+        {takes.map((tk) => (
+          <li key={tk.id}>
+            <span className="mix-lib-title" title={tk.title}>
+              {tk.title}
+            </span>
+            <span className="chips">
+              {tk.checks.map((c) => (
+                <button
+                  key={c.index}
+                  className="chip grab"
+                  disabled={!mix}
+                  title={t.mix.clipTitle(tk.title, c.index)}
+                  onPointerDown={(e) => {
+                    if (e.button !== 0) return;
+                    e.preventDefault();
+                    setDrag({ kind: "lib", take: tk.id, variant: c.index, label: t.mix.clipTitle(tk.title, c.index), x: e.clientX, y: e.clientY, moved: false });
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.key === "Enter" || e.key === " ") && mix) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      addClip(Math.min(selTrack, mix.tracks.length - 1), tk.id, c.index, null);
+                    }
+                  }}
+                >
+                  v{c.index}
+                </button>
+              ))}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </aside>
+  );
+
+  const sc = selClip && mix?.tracks[selClip.track]?.clips[selClip.clip] ? selClip : null;
+  const clip = sc ? mix!.tracks[sc.track].clips[sc.clip] : null;
+  const cv = sc ? clipView(sc.track, sc.clip) : null;
+  const v = view?.view;
+  const master = mix?.master ?? null;
+  // ruler ticks at least ~64 px apart
+  const tick = [5, 10, 15, 30, 60, 120, 300].find((st) => st * pps >= 64) ?? 600;
+  const ruler = Array.from({ length: Math.floor(span.current / tick) + 1 }, (_, i) => i * tick);
+
+  return (
+    <section className="mixer">
+      <div className="row mix-head">
+        <label className="field">
+          <span className="sr-only">{t.mix.pick}</span>
+          <select value={mix?.id ?? ""} onChange={(e) => open(e.target.value)} disabled={!list?.length}>
+            {!mix && <option value="">{t.mix.pick}</option>}
+            {list?.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.id === mix?.id ? mix.name || m.id : m.name || m.id}
+              </option>
+            ))}
+          </select>
+        </label>
+        {mix && (
+          <label className="field grow">
+            <span className="muted small-text">{t.mix.name}</span>
+            <input value={mix.name} onChange={(e) => change((m) => ({ ...m, name: e.target.value }), "name")} />
+          </label>
+        )}
+        <button onClick={create}>{t.mix.newMix}</button>
+        {mix && (
+          <button className="link" onClick={remove}>
+            {t.mix.deleteMix}
+          </button>
+        )}
+      </div>
+
+      {list && list.length === 0 && !mix && <p className="muted">{t.mix.empty}</p>}
+
+      {mix && (
+        <div className="mix-body">
+          {sidebar}
+          <div className="mix-main">
+            <div className="row transport">
+              <button className="primary play" onClick={toggle} disabled={!src}>
+                {playing ? t.pause : t.play}
+              </button>
+              <span className="mono">
+                {fmtTime(pos)} / {fmtTime(dur)}
+              </span>
+              <button onClick={undo} disabled={hist!.at === 0}>
+                {t.undo}
+              </button>
+              <button onClick={redo} disabled={hist!.at >= hist!.stack.length - 1}>
+                {t.redo}
+              </button>
+              {busy && <span className="muted small-text">{t.mix.rendering}</span>}
+            </div>
+            {v && (
+              <div className="chips small-text">
+                {v.peak_db > 0 ? <span className="chip warn">{t.clipWarn(v.peak_db)}</span> : <span className="muted">{t.samplePeak(v.peak_db)}</span>}
+                <span className="muted">{t.mix.readout(v.lufs, v.true_peak_db)}</span>
+                {v.master && <span className="muted">{t.master.gain(v.master.gain_db)}</span>}
+                {v.missing.length > 0 && <span className="chip warn">{t.mix.missing(v.missing.join("、"))}</span>}
+              </div>
+            )}
+            {src && (
+              <audio
+                ref={audio}
+                src={src}
+                preload="auto"
+                onLoadedMetadata={onLoaded}
+                onPlay={() => setPlaying((playingNow.current = true))}
+                onPause={() => setPlaying((playingNow.current = false))}
+                onError={() => (resume.current = null)}
+                onSeeked={() => audio.current && !resume.current && setPos((at.current = audio.current.currentTime))}
+              />
+            )}
+
+            <div className="tracks" ref={lanes}>
+              <div className="track ruler-row">
+                <div className="track-head" />
+                <div
+                  className="lane ruler"
+                  onPointerDown={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    seek((e.clientX - r.left) / pps);
+                  }}
+                >
+                  {ruler.map((s) => (
+                    <span key={s} className="tick small-text mono" style={{ left: s * pps }}>
+                      {fmtTime(s).replace(/\.0$/, "")}
+                    </span>
+                  ))}
+                  {v && <span className="mix-end" style={{ left: v.duration * pps }} />}
+                  <span className="playhead" style={{ left: pos * pps }} />
+                </div>
+              </div>
+              {mix.tracks.map((tr, ti) => (
+                <div key={ti} className={`track${selTrack === ti ? " sel" : ""}${tr.mute || (mix.tracks.some((x) => x.solo) && !tr.solo) ? " off" : ""}`}>
+                  <div className="track-head" onClick={() => setSelTrack(ti)}>
+                    <div className="row">
+                      <input
+                        className="track-name"
+                        aria-label={t.mix.name}
+                        value={tr.name}
+                        onChange={(e) => track(ti, (x) => void (x.name = e.target.value), `name${ti}`)}
+                      />
+                      <button className={`ms${tr.mute ? " on" : ""}`} aria-pressed={tr.mute} title={t.mix.mute} onClick={() => track(ti, (x) => void (x.mute = !x.mute))}>
+                        M
+                      </button>
+                      <button className={`ms${tr.solo ? " on" : ""}`} aria-pressed={tr.solo} title={t.mix.solo} onClick={() => track(ti, (x) => void (x.solo = !x.solo))}>
+                        S
+                      </button>
+                    </div>
+                    <Slider
+                      label={t.mix.volume}
+                      value={tr.gain_db}
+                      min={TRACK_DB[0]}
+                      max={TRACK_DB[1]}
+                      step={0.5}
+                      text={t.mix.db(tr.gain_db)}
+                      onChange={(db) => track(ti, (x) => void (x.gain_db = db), `gain${ti}`)}
+                      onReset={() => track(ti, (x) => void (x.gain_db = 0))}
+                    />
+                    <Slider
+                      label={t.mix.pan}
+                      value={tr.pan}
+                      min={-1}
+                      max={1}
+                      step={0.05}
+                      text={t.mix.panText(tr.pan)}
+                      onChange={(p) => track(ti, (x) => void (x.pan = Math.round(p * 100) / 100), `pan${ti}`)}
+                      onReset={() => track(ti, (x) => void (x.pan = 0))}
+                    />
+                    <button
+                      className="link small-text"
+                      disabled={mix.tracks.length <= 1}
+                      onClick={() => {
+                        if (tr.clips.length && !window.confirm(t.mix.removeTrackConfirm(tr.clips.length))) return;
+                        change((m) => ({ ...m, tracks: m.tracks.filter((_, i) => i !== ti) }));
+                        setSelClip(null);
+                        setSelTrack(0);
+                      }}
+                    >
+                      {t.mix.removeTrack}
+                    </button>
+                  </div>
+                  <div
+                    className={`lane${drag && ((drag.kind === "lib" && drag.moved) || (drag.kind === "clip" && drag.moved)) ? " droppable" : ""}${drag?.kind === "clip" && drag.moved && drag.over === ti ? " over" : ""}`}
+                    data-lane={ti}
+                    aria-label={t.mix.laneLabel(tr.name)}
+                    onPointerDown={(e) => {
+                      if (e.button !== 0) return;
+                      setSelTrack(ti);
+                      setSelClip(null);
+                      const r = e.currentTarget.getBoundingClientRect();
+                      seek((e.clientX - r.left) / pps);
+                    }}
+                  >
+                    {tr.clips.map((c, ci) => {
+                      const moving = drag?.kind === "clip" && drag.moved && drag.ref.track === ti && drag.ref.clip === ci;
+                      const start = moving ? drag.start : c.start;
+                      const len = clipLen(ti, ci);
+                      const cvw = clipView(ti, ci);
+                      const tk = takeById.get(c.take);
+                      const on = sc?.track === ti && sc.clip === ci;
+                      return (
+                        <div
+                          key={ci}
+                          className={`clip${on ? " on" : ""}${moving ? " moving" : ""}${cvw && !cvw.found ? " lost" : ""}`}
+                          style={{ left: start * pps, width: Math.max(4, len * pps) }}
+                          role="button"
+                          tabIndex={0}
+                          aria-pressed={on}
+                          onPointerDown={(e) => onClipDown(e, { track: ti, clip: ci })}
+                          onPointerMove={onClipMove}
+                          onPointerUp={onClipUp}
+                          onPointerCancel={() => setDrag(null)}
+                          onFocus={() => setSelClip({ track: ti, clip: ci })}
+                        >
+                          <ClipWave view={cvw} />
+                          <span className="clip-label small-text">{t.mix.clipTitle(tk?.title ?? c.take, c.variant)}</span>
+                        </div>
+                      );
+                    })}
+                    <span className="playhead" style={{ left: pos * pps }} />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="row">
+              <button disabled={mix.tracks.length >= MAX_TRACKS} onClick={() => change((m) => ({ ...m, tracks: [...m.tracks, newTrack(m.tracks.length + 1)] }))}>
+                {t.mix.addTrack}
+              </button>
+              <span className="muted small-text">{t.mix.maxTracks(MAX_TRACKS)}</span>
+            </div>
+
+            <div className="mix-clip">
+              <h4>{t.mix.clipPanel}</h4>
+              {!clip || !sc ? (
+                <p className="muted small-text">{t.mix.noClip}</p>
+              ) : (
+                <>
+                  <p className="small-text">
+                    {t.mix.clipTitle(takeById.get(clip.take)?.title ?? clip.take, clip.variant)}
+                    {cv?.found && <span className="muted"> · {t.mix.sourceLen(fmtTime(cv.source_duration))}</span>}
+                  </p>
+                  <div className="row tools">
+                    <span className="field">
+                      <label htmlFor="mc-start">{t.mix.start}</label>
+                      <Num id="mc-start" value={clip.start} min={0} step={0.1} onCommit={(s) => setClip(sc, { start: s })} />
+                      {t.secUnit}
+                    </span>
+                    <span className="field">
+                      <label htmlFor="mc-off">{t.mix.offset}</label>
+                      <Num id="mc-off" value={clip.offset} min={0} max={cv?.source_duration} step={0.1} onCommit={(s) => setClip(sc, { offset: s })} />
+                      {t.secUnit}
+                    </span>
+                    <span className="field">
+                      <label htmlFor="mc-len">{t.mix.length}</label>
+                      <Num id="mc-len" value={Math.round(clipLen(sc.track, sc.clip) * 100) / 100} min={0.1} step={0.1} onCommit={(s) => setClip(sc, { length: s })} />
+                      {t.secUnit}
+                      {clip.length != null && (
+                        <button className="link small-text" onClick={() => setClip(sc, { length: null })}>
+                          {t.mix.lengthFull}
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                  <div className="row tools">
+                    <span className="field">
+                      <label htmlFor="mc-gain">{t.mix.gain}</label>
+                      <Num id="mc-gain" value={clip.gain_db} min={CLIP_DB[0]} max={CLIP_DB[1]} step={0.5} onCommit={(db) => setClip(sc, { gain_db: db })} />
+                      {t.dbUnit}
+                    </span>
+                    <span className="field">
+                      <label htmlFor="mc-fi">{t.mix.fadeIn}</label>
+                      <Num id="mc-fi" value={clip.fade_in} min={0} step={0.5} onCommit={(s) => setClip(sc, { fade_in: s })} />
+                      {t.secUnit}
+                    </span>
+                    <span className="field">
+                      <label htmlFor="mc-fo">{t.mix.fadeOut}</label>
+                      <Num id="mc-fo" value={clip.fade_out} min={0} step={0.5} onCommit={(s) => setClip(sc, { fade_out: s })} />
+                      {t.secUnit}
+                    </span>
+                    {cv && (cv.fade_in > clip.fade_in + 0.005 || cv.fade_out > clip.fade_out + 0.005) && (
+                      <span className="muted small-text">{t.mix.xfade(Math.max(cv.fade_in - clip.fade_in, cv.fade_out - clip.fade_out))}</span>
+                    )}
+                  </div>
+                  <div className="row">
+                    <span className="field">
+                      <label htmlFor="mc-track">{t.mix.toTrack}</label>
+                      <select
+                        id="mc-track"
+                        value={sc.track}
+                        onChange={(e) => moveClip(sc, Number(e.target.value))}
+                      >
+                        {mix.tracks.map((tr, i) => (
+                          <option key={i} value={i}>
+                            {tr.name || t.mix.defaultTrack(i + 1)}
+                          </option>
+                        ))}
+                      </select>
+                    </span>
+                    <button onClick={() => removeClip(sc)}>{t.mix.removeClip}</button>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="master">
+              <h4>{t.mix.masterTitle}</h4>
+              <div className="chips" role="group" aria-label={t.mix.masterTitle}>
+                <button className={`chip${!master ? " on" : ""}`} aria-pressed={!master} onClick={() => change((m) => ({ ...m, master: null }))}>
+                  {t.master.off}
+                </button>
+                {presets.map((p) => (
+                  <button
+                    key={p.id}
+                    className={`chip${master?.loudness === p.id ? " on" : ""}`}
+                    aria-pressed={master?.loudness === p.id}
+                    onClick={() => change((m) => ({ ...m, master: { loudness: p.id, style: m.master?.style ?? "natural" } }))}
+                  >
+                    {t.master.preset(p.label ?? p.id, p.lufs)}
+                  </button>
+                ))}
+              </div>
+              <details>
+                <summary>{t.master.advanced}</summary>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={master?.style === "punch"}
+                    disabled={!master}
+                    onChange={(e) => change((m) => ({ ...m, master: m.master && { ...m.master, style: e.target.checked ? "punch" : "natural" } }))}
+                  />
+                  {t.master.punch}
+                </label>
+                <p className="muted small-text">{t.master.natural}</p>
+              </details>
+              {v?.master?.style === "punch" && <p className="muted small-text">{t.master.dynamics(v.master.compression_db, v.master.limiting_db)}</p>}
+            </div>
+
+            <div className="master">
+              <h4>{t.mix.exportTitle}</h4>
+              <div className="row">
+                <label className="field grow">
+                  <span className="muted small-text">{t.mix.exportName}</span>
+                  <input value={exportName} placeholder={mix.name} onChange={(e) => setExportName(e.target.value)} />
+                </label>
+                <button className="primary" disabled={exporting || !hasClips(mix)} onClick={doExport}>
+                  {exporting ? t.mix.exporting : t.mix.exportBtn}
+                </button>
+              </div>
+              <label className="check small-text">
+                <input type="checkbox" checked={stems} onChange={(e) => setStems(e.target.checked)} />
+                {t.mix.stems}
+              </label>
+              {exportNote && <p className="small-text note">{exportNote}</p>}
+            </div>
+
+            {err && <p className="error small-text">{err}</p>}
+            <p className="muted small-text hint">{t.mix.hint}</p>
+          </div>
+        </div>
+      )}
+
+      {drag?.kind === "lib" && drag.moved && (
+        <div className="drag-ghost small-text" style={{ left: drag.x + 12, top: drag.y + 8 }}>
+          {drag.label}
+        </div>
+      )}
+    </section>
+  );
+}

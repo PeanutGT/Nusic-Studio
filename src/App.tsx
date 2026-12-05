@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { t } from "./i18n";
 import Create from "./Create";
 import Library from "./Library";
+import Mixer from "./Mixer";
 import QueueDock from "./QueueDock";
 import Settings from "./Settings";
 import { UpdateBanner, autoCheckEnabled, findUpdate, type Update } from "./Update";
@@ -20,8 +21,8 @@ type EngineStatus = {
   job: { id: string; detail: string; effective: { device?: string } | null } | null;
 };
 type GpuInfo = { name: string; total_gb: number; used_gb: number };
-type View = "create" | "library" | "settings";
-const VIEWS: View[] = ["create", "library", "settings"];
+type View = "create" | "library" | "mix" | "settings";
+const VIEWS: View[] = ["create", "library", "mix", "settings"];
 const SKIP_KEY = "nusic.setupSkipped";
 
 export default function App() {
@@ -198,6 +199,8 @@ export default function App() {
           <p className="muted">{t.loading}</p>
         ) : view === "create" ? (
           <Create overview={overview} />
+        ) : view === "mix" ? (
+          <Mixer takes={takes} presets={overview.loudness_presets} />
         ) : (
           <Library
             takes={takes}

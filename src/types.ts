@@ -222,6 +222,36 @@ export type MasterView = {
   preview: string;
 };
 
+/** Multitrack mix (E3). A clip plays part of one take variant (with its saved edits) at `start` seconds. */
+export type MixClip = {
+  take: string;
+  variant: number;
+  start: number;
+  offset: number;
+  /** null = to the end of the variant */
+  length: number | null;
+  gain_db: number;
+  fade_in: number;
+  fade_out: number;
+};
+export type MixTrack = { name: string; gain_db: number; pan: number; mute: boolean; solo: boolean; clips: MixClip[] };
+export type Mix = { id: string; name: string; tracks: MixTrack[]; master: { loudness: string | null; style: "natural" | "punch" } | null };
+export type MixSummary = { id: string; name: string; tracks: number; modified: string };
+/** What a clip actually plays: its length and fades after trimming and crossfades. */
+export type MixClipView = { found: boolean; length: number; fade_in: number; fade_out: number; source_duration: number; peaks: [number, number][] };
+export type MixView = {
+  duration: number;
+  peaks: [number, number][];
+  peak_db: number;
+  lufs: number | null;
+  true_peak_db: number | null;
+  master: { style: string; gain_db: number; compression_db: number; limiting_db: number } | null;
+  clips: MixClipView[][];
+  missing: string[];
+  preview: string;
+};
+export type MixExport = { dir: string; files: string[]; stems: string[]; lufs: number | null; true_peak_db: number | null };
+
 export function errorText(e: unknown): string {
   const err = e as Partial<EngineError>;
   if (err && typeof err === "object" && err.code) {
