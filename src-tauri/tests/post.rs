@@ -273,6 +273,26 @@ fn loopable_take_gets_a_loop_and_a_preview() {
 }
 
 #[test]
+fn finalize_applies_the_edits_before_the_steps() {
+    use nusic_studio_lib::studio::edit::EditOp;
+    let dir = temp("edited");
+    let take = fake_take(&dir, "clean", json!({}));
+    let steps = Some(vec![json!({"op": "export", "formats": ["wav24"]})]);
+    let edits = Some(vec![EditOp::Delete { start: 2.0, end: 4.0 }, EditOp::FadeOut { secs: 1.0 }]);
+    let input = ops::FinalizeInput { steps, edits, ..Default::default() };
+    let rec = ops::run_for_take(&take, &cfg(), &Default::default(), &input).unwrap();
+    // the exported file is exactly what the preview renders: same samples, 2 s shorter, silent end
+    let src = audio::decode(&dir.join("v1.flac")).unwrap();
+    let want = nusic_studio_lib::studio::edit::render(&src, input.edits.as_deref().unwrap()).unwrap();
+    let got = audio::decode(&dir.join("final").join(rec["files"][0].as_str().unwrap())).unwrap();
+    assert_eq!(got.len(), want.len());
+    assert_eq!(got.len(), src.len() - 2 * 48000);
+    assert!(got.frames.iter().zip(&want.frames).all(|(g, w)| (g[0] - w[0]).abs() < 1e-6));
+    assert!(got.frames[got.len() - 1][0].abs() < 1e-4);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn bad_requests_explain_themselves() {
     let dir = temp("bad");
     let take = fake_take(&dir, "clean", json!({}));

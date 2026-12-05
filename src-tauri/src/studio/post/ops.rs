@@ -363,6 +363,10 @@ pub struct FinalizeInput {
     #[serde(default)]
     pub preview: bool,
     pub loudness: Option<Value>,
+    /// Edits (milestone E1) to apply to the variant before the workflow's steps. The result is
+    /// handed on as a lossless 24-bit WAV, so exporting never stacks codec damage.
+    #[serde(default)]
+    pub edits: Option<Vec<crate::studio::edit::EditOp>>,
 }
 
 /// Finalize one variant of a take into `<take>/final/` and record it in `final.json`.
@@ -393,7 +397,13 @@ pub fn run_for_take(take: &Value, cfg: &Value, workflows: &Obj, input: &Finalize
     };
     let title = take.get("title").filter(|t| truthy(t)).map_or(id.clone(), py_str);
     let base = input.name.clone().filter(|n| !n.trim().is_empty()).map_or_else(|| format!("{}_v{variant}", slugify(&title, 48)), |n| slugify(&n, 80));
-    let src = dir.join(m["file"].as_str().ok_or("variant has no file")?);
+    let mut src = dir.join(m["file"].as_str().ok_or("variant has no file")?);
+    if let Some(edits) = input.edits.as_deref().filter(|e| !e.is_empty()) {
+        let edited = crate::studio::edit::render(&audio::decode(&src)?, edits)?;
+        src = dir.join("edits").join(format!("render-v{variant}.wav"));
+        std::fs::create_dir_all(src.parent().unwrap()).map_err(|e| format!("cannot create {}: {e}", src.parent().unwrap().display()))?;
+        audio::encode(&edited, &src, "wav24", &Tags::default())?;
+    }
     let loud = resolve_loudness(cfg, input.loudness.as_ref())?;
     let final_dir = dir.join("final");
     let target = Target { dir: &final_dir, base: &base, preview: input.preview };
