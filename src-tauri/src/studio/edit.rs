@@ -170,6 +170,11 @@ fn edit_file(take_dir: &Path, variant: i64) -> PathBuf {
     take_dir.join("edits").join(format!("v{variant}.json"))
 }
 
+/// Where a variant's saved edit-list versions live (E5, see `studio::versions`).
+pub fn versions_dir(take_dir: &Path, variant: i64) -> PathBuf {
+    take_dir.join("edits").join(format!("v{variant}.versions"))
+}
+
 pub fn load_ops(take_dir: &Path, variant: i64) -> Vec<EditOp> {
     read_json(&edit_file(take_dir, variant))
         .ok()

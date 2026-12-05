@@ -194,6 +194,8 @@ export type EditOp =
 /** A volume-automation point (E5): seconds on the timeline it runs on, level in dB (-60 .. +12). */
 export type AutoPoint = { t: number; db: number };
 
+/** A saved version of a mix or edit list (E5). */
+export type VersionInfo = { n: number; saved_at: string; label: string; auto: boolean; summary: { tracks?: number; clips?: number; edits?: number } | null };
 /** Tempo, beat grid and key detected in a variant (E5). */
 export type Musical = { bpm: number | null; beat_strength: number | null; beats: number[]; keys: { key: string; r: number }[] };
 
