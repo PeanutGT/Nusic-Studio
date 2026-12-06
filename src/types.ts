@@ -294,7 +294,19 @@ export type MixClip = {
   fade_in: number;
   fade_out: number;
 };
-export type MixTrack = { name: string; gain_db: number; pan: number; mute: boolean; solo: boolean; eq?: EqSettings | null; automation?: AutoPoint[]; clips: MixClip[] };
+export type MixTrack = { name: string; gain_db: number; pan: number; mute: boolean; solo: boolean; eq?: EqSettings | null; automation?: AutoPoint[]; midi?: MidiPart | null; clips: MixClip[] };
+/** A MIDI note (E6d): key 0–127, start and length in beats from the first bar. */
+export type MidiNote = { pitch: number; start: number; length: number; velocity: number };
+/** A MIDI track's instrument and notes (E6d); `soundfont` null = the default bank. */
+export type MidiPart = { program: number; drums: boolean; soundfont?: string | null; notes: MidiNote[] };
+export type SoundFontStatus = {
+  banks: { file: string; mb: number }[];
+  default_installed: boolean;
+  folder: string;
+  downloading: [number, number | null] | null;
+  error: string | null;
+};
+
 /** Tempo and meter of a mix (E6b); `offset` is where a bar starts, in seconds. */
 export type MixTempo = { bpm: number; beats_per_bar: number; offset: number };
 export type Mix = {
