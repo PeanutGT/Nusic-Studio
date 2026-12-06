@@ -8,6 +8,8 @@ import { errorText, type Take, type TranscribeStatus } from "./types";
 export default function Transcribe({ take, disabled }: { take: Take; disabled: boolean }) {
   const [st, setSt] = useState<TranscribeStatus | null>(null);
   const [device, setDevice] = useState("auto");
+  /** Transcriber per pitched stem; unset = the default (piano: Transkun when installed). */
+  const [models, setModels] = useState<Record<string, string>>({});
   const [err, setErr] = useState("");
 
   const poll = useCallback(async () => {
@@ -43,6 +45,9 @@ export default function Transcribe({ take, disabled }: { take: Take; disabled: b
   const mine = st.source === take.id;
   const pct = Math.round((st.pct ?? 0) * 100);
   const report = mine && st.state === "done" ? st.report : null;
+  const transkun = st.features?.includes("transkun") ?? false;
+  const pitched = stems.map((c) => c.stem!).filter((s) => s !== "drums");
+  const modelOf = (s: string) => models[s] ?? (s === "piano" && transkun ? "transkun" : "basic-pitch");
 
   return (
     <div className="stems">
@@ -68,11 +73,39 @@ export default function Transcribe({ take, disabled }: { take: Take; disabled: b
           {active ? (
             <button onClick={() => call("transcribe_cancel")}>{t.stems.cancel}</button>
           ) : (
-            <button className="primary" disabled={disabled || !st.installed} onClick={() => call("transcribe_start", { input: { id: take.id, device } })}>
+            <button
+              className="primary"
+              disabled={disabled || !st.installed}
+              onClick={() => call("transcribe_start", { input: { id: take.id, device, models: Object.fromEntries(pitched.map((s) => [s, modelOf(s)])) } })}
+            >
               {t.midiOut.start(stems.length)}
             </button>
           )}
         </div>
+      )}
+      {st.installed && transkun && (
+        <div className="row tools">
+          {pitched.map((s) => (
+            <label className="field" key={s}>
+              <span>{t.stems.names[s] ?? s}</span>
+              <select value={modelOf(s)} onChange={(e) => setModels({ ...models, [s]: e.target.value })} disabled={active}>
+                {Object.entries(t.midiOut.models).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
+        </div>
+      )}
+      {st.installed && !transkun && st.state !== "installing" && (
+        <p className="muted small-text">
+          {t.midiOut.noTranskun}{" "}
+          <button className="link" disabled={disabled || active} onClick={() => call("transcribe_install")}>
+            {t.midiOut.reinstall}
+          </button>
+        </p>
       )}
       {active && (
         <p className="small-text mono" aria-live="polite">

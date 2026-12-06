@@ -3,7 +3,9 @@ import { useCallback, useEffect, useState } from "react";
 import { t } from "./i18n";
 import { errorText, type EditOp, type Mix, type StemsStatus, type Take } from "./types";
 
+/** Variant order of a separation; htdemucs_6s adds guitar and piano. */
 const STEMS = ["drums", "bass", "other", "vocals"];
+const STEMS_6 = [...STEMS, "guitar", "piano"];
 
 /** Stem separation (E5): install the add-on, separate the variant being edited, open the stems in a mix. */
 export default function Stems({
@@ -65,7 +67,7 @@ export default function Stems({
         id: "",
         name: t.stems.from(take.title, variant),
         master: null,
-        tracks: STEMS.map((s, i) => ({
+        tracks: (st?.model === "htdemucs_6s" ? STEMS_6 : STEMS).map((s, i) => ({
           name: t.stems.names[s],
           gain_db: 0,
           pan: 0,

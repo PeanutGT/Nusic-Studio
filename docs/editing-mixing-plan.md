@@ -169,7 +169,7 @@ E6f 的取捨（Peanut 2026-12-06 決定做完整第三方外掛）：外掛的�
 |---|---|---|
 | E7-0 | 在 MSI 實測：同一首 120 秒曲子的 htdemucs 4 軌與 htdemucs_6s 6 軌，各轉譜器的時間、VRAM、CPU 時間、音符數，並聽重新合成的結果 | 數字寫進這份計畫；決定預設轉譜器 |
 | E7a | 端到端：轉譜外掛安裝、worker（basic-pitch 全部 pitched stem ＋ ADTOF 鼓）、「轉成 MIDI」開新混音 | 4 軌 stem 轉成 4 條 MIDI 軌、可在鋼琴捲簾編輯並試聽 |
-| E7b | 專門模型：Transkun 鋼琴、SOME 人聲；分軌可選 htdemucs_6s | 每個 stem 可改用哪個轉譜器 |
+| E7b | 專門模型：Transkun 鋼琴（SOME 人聲延後，見 E7b 實作）；分軌可選 htdemucs_6s | 每個 stem 可改用哪個轉譜器 |
 | E7c | 整理與比較：對齊格線強度、最短音長、力度範圍；每軌量測值；多軌 .mid 匯出（Type 1，每 stem 一軌） | 匯出的 .mid 在其他 DAW 開起來軌道、樂器、速度正確 |
 | E7d | （E6g 之後）細分軌接上轉譜；同一 stem 可比較多個轉譜器的結果 | 依 E6g 進度再定 |
 
@@ -190,3 +190,10 @@ E6f 的取捨（Peanut 2026-12-06 決定做完整第三方外掛）：外掛的�
 - **流程**（`src-tauri/src/studio/transcribe.rs`、`resources/transcribe_worker.py`）：在分軌產生的作品上按「轉成 MIDI」。Rust 先量每軌音量（每 0.4 秒 RMS 的第 95 百分位），低於 -45 dBFS 的不轉；鼓給 ADTOF（5 類 → GM 鼓 35／38／47／42／49，力度取自模型輸出），其他給 basic-pitch（貝斯限 38–400 Hz）。worker 寫 `<作品>/midi/<分軌>.json`（秒），Rust 用分軌來源偵測到的 BPM 與第一拍換成拍子（偵測不到用生成設定的 BPM，再不行 120），同一個鍵重疊時把前一個截短，鼓一律 1/4 拍長，最多 8192 個音符（多的保留力度大的），再存成新混音：每軌一條 MIDI 軌，後面接原音的靜音軌（最多 8 軌）。結果與量測值另存 `<作品>/midi/transcription.json`。
 - **介面**：編輯器的「轉成 MIDI」區塊（分軌作品才有按鈕），顯示每軌音量、轉譜器、音符數、音域、最多同時發音數，以及因音量過低略過的分軌。
 - **MSI 實測**（E7-0 的 120 秒曲子，鼓＋貝斯＋其他三軌，worker 單獨執行）：第一次（含下載權重）GPU 10.2 秒；之後 GPU 6.8 秒、顯存多用約 0.45 GB（含 CUDA context）；CPU 19.6 秒。GPU 與 CPU 的音高與時間完全相同（貝斯、其他各有一個力度差 1）。貝斯限頻後 116 個音符（E7-0 不限頻 124 個），音域 MIDI 29–64。另外三首生成曲的鼓軌：rpg-battle（鼓軌 -22.5 dBFS）大鼓 91、小鼓 9、筒鼓 1、腳踏鈸 99、銅鈸 0；war（-31.8 dBFS）大鼓 4、腳踏鈸 3；第三首鼓軌 -54.2 dBFS，0 個（會被音量閘門略過）。三首都沒有偵測到銅鈸，準確度還沒有對照聽過。
+
+## E7b 實作（2026-12）
+
+- **6 軌分軌**：分軌模型多了 `htdemucs_6s`（鼓、貝斯、其他、人聲、吉他、鋼琴；MSI 120 秒 GPU 17.5 秒，和 4 軌一樣），版本順序照這個排；「用分軌開新混音」會開 6 軌。
+- **Transkun（鋼琴）**：外掛改成裝 `nnAudio==0.3.3`、`transkun==2.0.1`（MIT，含 56 MB 權重）、`moduleconf==0.1.4`，一樣 `--no-deps`。Transkun 的模組在載入時會 import pretty_midi 與 mir_eval（只用在寫 MIDI 與評分），ACE-Step 環境沒有時 worker 放空模組代替，不另外安裝。輸入是 44.1 kHz 立體聲，延音踏板事件丟掉，力度用模型輸出的。
+- **每軌選轉譜器**：鼓一律 ADTOF；鋼琴預設 Transkun（有裝時），其他預設 basic-pitch；介面可逐軌在 basic-pitch 與 Transkun 間切換。E7a 裝的外掛沒有 Transkun，介面提示重新安裝。
+- **人聲（SOME）延後**：SOME 的推論相依 librosa<0.10、fairseq、lightning 等，checkpoint 436 MB，而 Nusic Studio 以器樂為主、E7-0 也還沒測到真的人聲，所以人聲先用 basic-pitch。之後有人聲需求再評估。

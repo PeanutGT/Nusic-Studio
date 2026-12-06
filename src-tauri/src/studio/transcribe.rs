@@ -22,9 +22,12 @@ use std::sync::Arc;
 
 pub use super::addon::{State, Status};
 
-/// What `install` puts in the add-on folder (`--no-deps`: it needs only torch, numpy and scipy,
-/// which ACE-Step's environment has). The models themselves are in `resources/transcribe/`.
-pub const PACKAGES: [&str; 1] = ["nnAudio==0.3.3"];
+/// What `install` puts in the add-on folder (`--no-deps`: they need only torch, torchaudio, numpy
+/// and scipy, which ACE-Step's environment has). basic-pitch and ADTOF are in
+/// `resources/transcribe/`; Transkun (piano, MIT) comes as its package with its 56 MB weights.
+pub const PACKAGES: [&str; 3] = ["nnAudio==0.3.3", "transkun==2.0.1", "moduleconf==0.1.4"];
+/// Transcribers a pitched stem can use; drums always use ADTOF.
+pub const PITCHED: [&str; 2] = ["basic-pitch", "transkun"];
 /// Folder name a stem-separation variant carries in `meta.json` → (track name, GM program, drums).
 const STEMS: [(&str, &str, u8, bool); 6] = [
     ("drums", "鼓", 0, true),
@@ -73,6 +76,36 @@ pub const GATE_DB: f64 = -45.0;
 
 pub fn installed(site: &Path) -> bool {
     site.is_dir() && PACKAGE_DIRS.iter().all(|d| site.join(d).is_dir())
+}
+
+/// Transkun came with the add-on (E7b; an E7a install lacks it until reinstalled).
+pub fn has_transkun(site: &Path) -> bool {
+    site.join("transkun").join("pretrained").join("2.0.pt").is_file() && site.join("moduleconf").is_dir()
+}
+
+/// The transcriber for each stem: drums → ADTOF; a choice from `PITCHED` where given; piano →
+/// Transkun when installed; everything else → basic-pitch.
+pub fn models_for(stems: &[String], chosen: Option<&BTreeMap<String, String>>, transkun: bool) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    for stem in stems {
+        let model = if stem == "drums" {
+            "adtof".to_string()
+        } else if let Some(m) = chosen.and_then(|c| c.get(stem)) {
+            if !PITCHED.contains(&m.as_str()) {
+                return Err(format!("unknown transcriber '{m}' for {stem}"));
+            }
+            if m == "transkun" && !transkun {
+                return Err("Transkun is not installed: reinstall the transcription add-on".into());
+            }
+            m.clone()
+        } else if stem == "piano" && transkun {
+            "transkun".into()
+        } else {
+            "basic-pitch".into()
+        };
+        out.insert(stem.clone(), model);
+    }
+    Ok(out)
 }
 
 /// A note as the worker reports it.
@@ -271,6 +304,9 @@ pub struct TranscribeInput {
     pub device: Option<String>,
     #[serde(default)]
     pub tidy: Option<Tidy>,
+    /// Transcriber per pitched stem (from `PITCHED`); see `models_for`.
+    #[serde(default)]
+    pub models: Option<BTreeMap<String, String>>,
 }
 
 /// Everything a transcription needs, gathered by the command.
@@ -302,7 +338,11 @@ pub struct Transcriber(Runner);
 
 impl Transcriber {
     pub fn status(&self, site: &Path) -> Status {
-        self.0.status(installed(site))
+        let mut s = self.0.status(installed(site));
+        if has_transkun(site) {
+            s.features.push("transkun".into());
+        }
+        s
     }
 
     pub fn cancel(&self) {
@@ -333,6 +373,8 @@ impl Transcriber {
         if wanted.is_empty() {
             return Err("no stems chosen".into());
         }
+        let names: Vec<String> = wanted.iter().map(|w| w.0.clone()).collect();
+        models_for(&names, job.input.models.as_ref(), has_transkun(&job.site))?;
         let source = job.input.id.clone();
         self.0.spawn("transcription", source, "auto".into(), move |r| run(r, &job, &wanted, &device))
     }
@@ -355,10 +397,13 @@ fn run(runner: &Runner, job: &Job, stems: &[(String, i64, PathBuf)], device: &st
         return Err(format!("every stem is quieter than {GATE_DB} dBFS: nothing to transcribe"));
     }
     let stems = &loud[..];
+    let names: Vec<String> = stems.iter().map(|s| s.0.clone()).collect();
+    let models = models_for(&names, job.input.models.as_ref(), has_transkun(&job.site))?;
     let mut argv = job.python.clone();
     argv.push(job.script.to_string_lossy().into_owned());
     for (stem, _, file) in stems {
         argv.extend(["--stem".into(), format!("{stem}={}", file.display())]);
+        argv.extend(["--model".into(), format!("{stem}={}", models[stem])]);
     }
     argv.extend(["--out".into(), out.to_string_lossy().into_owned(), "--models".into(), models_dir(&job.site).to_string_lossy().into_owned()]);
     argv.extend(["--device".into(), device.into()]);
@@ -508,6 +553,20 @@ mod tests {
     }
 
     #[test]
+    fn each_stem_gets_its_transcriber() {
+        let stems: Vec<String> = ["drums", "bass", "piano", "guitar"].iter().map(|s| s.to_string()).collect();
+        let m = models_for(&stems, None, true).unwrap();
+        assert_eq!((m["drums"].as_str(), m["bass"].as_str(), m["piano"].as_str(), m["guitar"].as_str()), ("adtof", "basic-pitch", "transkun", "basic-pitch"));
+        assert_eq!(models_for(&stems, None, false).unwrap()["piano"], "basic-pitch", "without Transkun installed");
+        let chosen = BTreeMap::from([("piano".to_string(), "basic-pitch".to_string()), ("guitar".to_string(), "transkun".to_string()), ("drums".to_string(), "basic-pitch".to_string())]);
+        let m = models_for(&stems, Some(&chosen), true).unwrap();
+        assert_eq!((m["drums"].as_str(), m["piano"].as_str(), m["guitar"].as_str()), ("adtof", "basic-pitch", "transkun"), "drums always ADTOF");
+        assert!(models_for(&stems, Some(&chosen), false).unwrap_err().contains("not installed"));
+        let bad = BTreeMap::from([("bass".to_string(), "mt3".to_string())]);
+        assert!(models_for(&stems, Some(&bad), true).is_err());
+    }
+
+    #[test]
     fn level_is_where_the_stem_plays() {
         let sr = 48_000;
         let sine_for = |secs: f64| -> Audio {
@@ -539,12 +598,13 @@ mod tests {
             &script,
             r#"
 import argparse, json, os, sys
-ap = argparse.ArgumentParser(); ap.add_argument("--stem", action="append"); ap.add_argument("--out"); ap.add_argument("--models"); ap.add_argument("--device")
+ap = argparse.ArgumentParser(); ap.add_argument("--stem", action="append"); ap.add_argument("--model", action="append"); ap.add_argument("--out"); ap.add_argument("--models"); ap.add_argument("--device")
 a = ap.parse_args()
 assert os.environ["PYTHONPATH"].split(os.pathsep)[0].endswith("site")
 assert a.models.endswith("models")
 stems = dict(s.split("=", 1) for s in a.stem)
 assert "vocals" not in stems, "the silent stem is skipped"
+assert dict(m.split("=", 1) for m in a.model) == {s: "adtof" if s == "drums" else "basic-pitch" for s in stems}
 if "other" in stems:
     print(json.dumps({"event": "error", "code": "oom", "message": "CUDA out of memory"})); sys.exit(1)
 files, models = {}, {}
@@ -572,7 +632,7 @@ print(json.dumps({"event": "result", "files": files, "models": models, "device":
             ws: root.clone(),
             take: take.clone(),
             source: Arc::new(Audio { sr: 48_000, frames: vec![[0.0, 0.0]; 48_000 * 10] }),
-            input: TranscribeInput { id: "rain-stems".into(), stems, device: None, tidy: None },
+            input: TranscribeInput { id: "rain-stems".into(), stems, device: None, tidy: None, models: None },
         };
         let tr = Transcriber::default();
         let wait = || {
