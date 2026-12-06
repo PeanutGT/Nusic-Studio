@@ -1337,6 +1337,7 @@ button.ms.on {
 }
 .lane > .auto-lane {
   z-index: 3;
+}
 /* Saved versions (E5) */
 .mix-versions {
   margin: 0 0 12px;
@@ -1389,6 +1390,7 @@ button.ms.on {
 .ai-edit .row.tools .field {
   flex-direction: row;
   align-items: center;
+}
 /* Stem separation (E5) */
 .stems progress {
   width: min(100%, 360px);
