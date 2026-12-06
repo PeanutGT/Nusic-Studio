@@ -295,7 +295,17 @@ export type MixClip = {
   fade_out: number;
 };
 export type MixTrack = { name: string; gain_db: number; pan: number; mute: boolean; solo: boolean; eq?: EqSettings | null; automation?: AutoPoint[]; clips: MixClip[] };
-export type Mix = { id: string; name: string; tracks: MixTrack[]; master: { loudness: string | null; style: "natural" | "punch" } | null };
+/** Tempo and meter of a mix (E6b); `offset` is where a bar starts, in seconds. */
+export type MixTempo = { bpm: number; beats_per_bar: number; offset: number };
+export type Mix = {
+  id: string;
+  name: string;
+  tracks: MixTrack[];
+  master: { loudness: string | null; style: "natural" | "punch" } | null;
+  tempo?: MixTempo | null;
+  /** Loop region of the player, seconds (E6b). */
+  loop?: [number, number] | null;
+};
 export type MixSummary = { id: string; name: string; tracks: number; modified: string };
 /** What a clip actually plays: its length and fades after trimming and crossfades. */
 export type MixClipView = { found: boolean; length: number; fade_in: number; fade_out: number; source_duration: number; peaks: [number, number][] };

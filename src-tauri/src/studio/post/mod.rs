@@ -6,5 +6,6 @@ pub mod audio;
 pub mod automation;
 pub mod dynamics;
 pub mod eq;
+pub mod metronome;
 pub mod musical;
 pub mod ops;
