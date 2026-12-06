@@ -240,6 +240,9 @@ export type EqSettings = {
 export type TonePreset = { id: string; label: string; eq: EqSettings };
 
 /** The rendered state of one variant after its edits (from edit_open / edit_render). */
+/** Spectrogram of a preview (E6a): `cols * rows` levels, column by column, row 0 = lowest frequency, base64. */
+export type Spectrogram = { cols: number; rows: number; f_min: number; f_max: number; db_floor: number; duration: number; data: string };
+
 export type EditView = {
   ops: EditOp[];
   sr: number;
