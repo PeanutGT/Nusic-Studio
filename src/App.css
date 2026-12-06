@@ -291,6 +291,16 @@ button.link {
   touch-action: none;
 }
 
+.wave.spec {
+  height: 200px;
+  background: #000004;
+}
+
+.spec-readout {
+  margin: -2px 0 6px;
+  min-height: 1.3em;
+}
+
 .wave:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -1362,6 +1372,7 @@ button.ms.on {
 }
 .lane > .auto-lane {
   z-index: 3;
+}
 /* Saved versions (E5) */
 .mix-versions {
   margin: 0 0 12px;
@@ -1414,6 +1425,7 @@ button.ms.on {
 .ai-edit .row.tools .field {
   flex-direction: row;
   align-items: center;
+}
 /* Stem separation (E5) */
 .stems progress {
   width: min(100%, 360px);
