@@ -509,6 +509,19 @@ export default function Mixer({
       setErr(errorText(e));
     }
   };
+  /** Every MIDI track in one multi-track `.mid` file (E7c). */
+  const exportAllMidi = async () => {
+    if (!mix) return;
+    try {
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      const path = await save({ defaultPath: `${exportName || mix.name || "midi"}.mid`, filters: [{ name: "MIDI", extensions: ["mid"] }] }).catch(() => null);
+      if (!path) return;
+      await invoke("midi_export_mix", { mix, path });
+      setExportNote(t.midi.exportedAll(mix.tracks.filter((x) => x.midi).length, path));
+    } catch (e) {
+      setErr(errorText(e));
+    }
+  };
   const setTempo = (patch: Partial<MixTempo> | null) =>
     change((m) => ({ ...m, tempo: patch === null ? null : { ...(m.tempo ?? { bpm: 120, beats_per_bar: 4, offset: 0 }), ...patch } }));
   const onLoaded = () => {
@@ -1327,6 +1340,11 @@ export default function Mixer({
                 <input type="checkbox" checked={stems} onChange={(e) => setStems(e.target.checked)} />
                 {t.mix.stems}
               </label>
+              {mix.tracks.some((x) => x.midi) && (
+                <button onClick={exportAllMidi}>
+                  {t.midi.exportAll}
+                </button>
+              )}
               {exportNote && <p className="small-text note">{exportNote}</p>}
             </div>
 

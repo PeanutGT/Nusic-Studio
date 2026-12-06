@@ -135,7 +135,7 @@ pub struct StemNotes {
 }
 
 /// How notes are tidied on the way to beats.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Tidy {
     /// 0 = keep the transcribed timing, 1 = starts and ends exactly on the grid.
     #[serde(default)]
@@ -264,8 +264,99 @@ pub fn stats(stem: &str, model: &str, part: &MidiPart) -> PartStats {
     }
 }
 
+/// How well a part's pitch classes follow its stem over time: Pearson r between the stem's
+/// chroma frames and the notes' (velocity per pitch class while sounding), over the frames where
+/// the stem has sound. It measures agreement with the audio, not transcription accuracy (overtones
+/// and leakage count too). None for drums or when there is nothing to compare.
+pub fn chroma_r(audio: &Audio, part: &MidiPart, tempo: &Tempo) -> Option<f64> {
+    if part.drums || part.notes.is_empty() {
+        return None;
+    }
+    let (frames, hop) = musical::chroma_frames(audio);
+    let centre = hop; // half of the analysis window (two hops)
+    let mut midi = vec![[0.0f64; 12]; frames.len()];
+    for n in &part.notes {
+        let (a, b) = (super::midi::beat_secs(n.start, tempo), super::midi::beat_secs(n.start + n.length, tempo));
+        let first = ((a - centre) / hop).ceil().max(0.0) as usize;
+        let last = (((b - centre) / hop).floor().max(-1.0) + 1.0) as usize;
+        for f in midi.iter_mut().take(last.min(frames.len())).skip(first) {
+            f[(n.pitch % 12) as usize] += n.velocity as f64;
+        }
+    }
+    let (mut xs, mut ys) = (vec![], vec![]);
+    for (a, m) in frames.iter().zip(&midi) {
+        if a.iter().sum::<f64>() > 0.0 {
+            xs.extend_from_slice(a);
+            ys.extend_from_slice(m);
+        }
+    }
+    let n = xs.len() as f64;
+    if n < 24.0 {
+        return None;
+    }
+    let (mx, my) = (xs.iter().sum::<f64>() / n, ys.iter().sum::<f64>() / n);
+    let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+    for (x, y) in xs.iter().zip(&ys) {
+        sxy += (x - mx) * (y - my);
+        sxx += (x - mx).powi(2);
+        syy += (y - my).powi(2);
+    }
+    (sxx > 0.0 && syy > 0.0).then(|| (sxy / (sxx * syy).sqrt() * 100.0).round() / 100.0)
+}
+
 fn stem_info(stem: &str) -> (&'static str, u8, bool) {
     STEMS.iter().find(|s| s.0 == stem).map_or(("", 0, false), |s| (s.1, s.2, s.3))
+}
+
+/// What a transcription produced, kept in `<take>/midi/transcription.json` so the notes can be
+/// tidied again into a new mix without running the models.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Run {
+    pub tempo: Tempo,
+    /// Level of every stem asked for, dBFS.
+    pub levels: BTreeMap<String, f64>,
+    /// Stems under the gate: `{stem, level_db}`.
+    pub skipped: Vec<Value>,
+    pub elapsed_s: Option<f64>,
+    /// (stem, variant, stem audio, notes file in `midi/`).
+    pub files: Vec<(String, i64, PathBuf, String)>,
+}
+
+/// Notes files → tidied parts → a new mix, plus the summary the UI shows (also written to
+/// `<take>/midi/transcription.json` with the run).
+pub fn assemble(ws: &Path, take: &Value, run: &Run, tidy: &Tidy) -> Result<(Mix, Value), String> {
+    let out = PathBuf::from(take["dir"].as_str().unwrap_or("")).join("midi");
+    let mut parts = vec![];
+    let mut report = vec![];
+    for (stem, variant, audio, file) in &run.files {
+        let text = std::fs::read_to_string(out.join(file)).map_err(|e| format!("cannot read the {stem} notes: {e}"))?;
+        let notes: StemNotes = serde_json::from_str(&text).map_err(|e| format!("bad {stem} notes: {e}"))?;
+        let (_, program, _) = stem_info(stem);
+        let part = to_part(&notes, program, &run.tempo, tidy);
+        let r = if part.drums { None } else { super::post::audio::decode(audio).ok().and_then(|a| chroma_r(&a, &part, &run.tempo)) };
+        let mut row = json!(stats(stem, &notes.model, &part));
+        row["level_db"] = json!(run.levels.get(stem));
+        row["chroma_r"] = json!(r);
+        report.push(row);
+        parts.push((stem.clone(), *variant, part));
+    }
+    if parts.is_empty() {
+        return Err("the transcription worker wrote no notes".into());
+    }
+    parts.truncate(mix::MAX_TRACKS);
+    let title = take["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("track");
+    let take_id = take["id"].as_str().unwrap_or("").to_string();
+    let saved = mix::save(ws, &build_mix(format!("{title}（MIDI）"), &take_id, run.tempo.clone(), parts))?;
+    let summary = json!({"tempo": run.tempo, "parts": report, "skipped": run.skipped, "gate_db": GATE_DB, "elapsed_s": run.elapsed_s, "tidy": tidy, "mix": saved.id});
+    let _ = write_json(&out.join("transcription.json"), &json!({"run": run, "summary": summary}));
+    Ok((saved, summary))
+}
+
+/// The last transcription of a take, if any: its run and summary.
+pub fn last_run(take: &Value) -> Option<(Run, Value)> {
+    let path = PathBuf::from(take["dir"].as_str()?).join("midi").join("transcription.json");
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    Some((serde_json::from_value(v["run"].clone()).ok()?, v["summary"].clone()))
 }
 
 /// The mix: one MIDI track per part, then (while there is room) each stem muted, for comparison.
@@ -416,32 +507,13 @@ fn run(runner: &Runner, job: &Job, stems: &[(String, i64, PathBuf)], device: &st
     let planned = spec["bpm"].as_f64();
     let per_bar = spec["time_signature"].as_str().and_then(|t| t.split('/').next()?.trim().parse().ok()).or(spec["time_signature"].as_u64().map(|n| n as u32)).unwrap_or(4);
     let tempo = tempo_for(&job.source, planned, per_bar);
-    let tidy = job.input.tidy.unwrap_or_default();
-    let mut parts = vec![];
-    let mut report = vec![];
-    for (stem, variant, _) in stems {
-        let Some(file) = result["files"][stem].as_str() else { continue };
-        let text = std::fs::read_to_string(out.join(file)).map_err(|e| format!("cannot read the {stem} notes: {e}"))?;
-        let notes: StemNotes = serde_json::from_str(&text).map_err(|e| format!("bad {stem} notes: {e}"))?;
-        let (_, program, _) = stem_info(stem);
-        let part = to_part(&notes, program, &tempo, &tidy);
-        report.push(stats(stem, &notes.model, &part));
-        parts.push((stem.clone(), *variant, part));
-    }
-    if parts.is_empty() {
-        return Err("the transcription worker wrote no notes".into());
-    }
-    parts.truncate(mix::MAX_TRACKS);
-    let title = job.take["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("track");
+    let files: Vec<(String, i64, PathBuf, String)> = stems
+        .iter()
+        .filter_map(|(stem, variant, audio)| Some((stem.clone(), *variant, audio.clone(), result["files"][stem].as_str()?.to_string())))
+        .collect();
+    let run = Run { tempo, levels, skipped, elapsed_s: result["elapsed_s"].as_f64(), files };
+    let (saved, summary) = assemble(&job.ws, &job.take, &run, &job.input.tidy.unwrap_or_default())?;
     let take_id = job.take["id"].as_str().unwrap_or(&job.input.id).to_string();
-    let m = build_mix(format!("{title}（MIDI）"), &take_id, tempo.clone(), parts);
-    let saved = mix::save(&job.ws, &m)?;
-    let mut parts_json = json!(report);
-    for p in parts_json.as_array_mut().into_iter().flatten() {
-        p["level_db"] = json!(p["stem"].as_str().and_then(|s| levels.get(s)));
-    }
-    let summary = json!({"tempo": tempo, "parts": parts_json, "skipped": skipped, "gate_db": GATE_DB, "elapsed_s": result["elapsed_s"], "models": result["models"]});
-    let _ = write_json(&out.join("transcription.json"), &summary);
     runner.set(|s| (s.mix_id, s.report) = (Some(saved.id.clone()), summary));
     Ok(take_id)
 }
@@ -553,6 +625,30 @@ mod tests {
     }
 
     #[test]
+    fn chroma_r_tells_matching_notes_from_wrong_ones() {
+        let sr = 48_000;
+        // C4 for 8 s, then E4 for 8 s
+        let frames: Vec<[f32; 2]> = (0..sr * 16)
+            .map(|k| {
+                let f = if k < sr * 8 { 261.63 } else { 329.63 };
+                let v = 0.3 * (2.0 * std::f32::consts::PI * f * k as f32 / sr as f32).sin();
+                [v, v]
+            })
+            .collect();
+        let a = Audio { sr: sr as u32, frames };
+        let t = Tempo { bpm: 60.0, beats_per_bar: 4, offset: 0.0 };
+        let notes = |p1: u8, p2: u8| MidiPart { program: 0, drums: false, soundfont: None, notes: vec![Note { pitch: p1, start: 0.0, length: 8.0, velocity: 100 }, Note { pitch: p2, start: 8.0, length: 8.0, velocity: 100 }] };
+        let good = chroma_r(&a, &notes(60, 64), &t).unwrap();
+        let swapped = chroma_r(&a, &notes(64, 60), &t).unwrap();
+        let wrong = chroma_r(&a, &notes(66, 70), &t).unwrap();
+        assert!(good > 0.8, "{good}");
+        assert!(swapped < 0.2 && wrong < 0.2 && good > swapped + 0.6, "{good} {swapped} {wrong}");
+        let mut drums = notes(36, 38);
+        drums.drums = true;
+        assert_eq!(chroma_r(&a, &drums, &t), None);
+    }
+
+    #[test]
     fn each_stem_gets_its_transcriber() {
         let stems: Vec<String> = ["drums", "bass", "piano", "guitar"].iter().map(|s| s.to_string()).collect();
         let m = models_for(&stems, None, true).unwrap();
@@ -661,6 +757,18 @@ print(json.dumps({"event": "result", "files": files, "models": models, "device":
         assert_eq!(s.report["parts"][1]["level_db"], -17.0, "a 0.2 amplitude sine: RMS -17 dBFS");
         assert_eq!(s.report["skipped"][0]["stem"], "vocals");
         assert!(take_dir.join("midi").join("bass.json").is_file() && take_dir.join("midi").join("transcription.json").is_file());
+
+        // tidy again from the saved notes, without the worker: snapped to whole beats, a new mix
+        let take_now = json!({"id": "rain-stems", "title": "Rain（分軌）", "dir": take_dir});
+        let (run, summary) = last_run(&take_now).unwrap();
+        assert_eq!(summary["mix"], json!(m.id));
+        assert_eq!(run.files.len(), 2);
+        let (m2, s2) = assemble(&root, &take_now, &run, &Tidy { snap: 1.0, grid: 1.0, min_len: 0.03 }).unwrap();
+        assert_ne!(m2.id, m.id);
+        assert!(m2.tracks[1].midi.as_ref().unwrap().notes.iter().all(|n| n.start.fract() == 0.0));
+        assert_eq!(s2["tidy"]["snap"], 1.0);
+        assert!(s2["parts"][1].get("chroma_r").is_some());
+        assert_eq!(last_run(&take_now).unwrap().1["mix"], json!(m2.id), "the latest summary is kept");
 
         tr.start(job(None)).unwrap();
         let s = wait();

@@ -180,6 +180,38 @@ fn chroma(x: &[f32], sr: u32) -> [f64; 12] {
     c
 }
 
+/// 12 pitch-class energies per frame (65 Hz–2.1 kHz, each frame normalised to sum 1; silent
+/// frames all zero), and the seconds between frames. Used to compare a transcription with its audio.
+pub fn chroma_frames(a: &Audio) -> (Vec<[f64; 12]>, f64) {
+    let (x, sr) = mono_down(a);
+    let n = CHROMA_FRAME / 2;
+    let hop = CHROMA_HOP / 2;
+    let pc: Vec<Option<usize>> = (0..=n / 2)
+        .map(|k| {
+            let f = k as f64 * sr as f64 / n as f64;
+            (65.0..=2100.0).contains(&f).then(|| ((12.0 * (f / 440.0).log2()).round() as i64 + 9).rem_euclid(12) as usize)
+        })
+        .collect();
+    let frames = stft(&x, n, hop)
+        .into_iter()
+        .map(|frame| {
+            let mut c = [0.0f64; 12];
+            for (k, m) in frame.iter().enumerate() {
+                if let Some(p) = pc[k] {
+                    c[p] += *m as f64;
+                }
+            }
+            let total: f64 = c.iter().sum();
+            if total > 1e-9 {
+                c.iter_mut().for_each(|v| *v /= total);
+            }
+            c
+        })
+        .collect();
+    // frame t covers [t·hop, t·hop + n): its centre is where it is heard
+    (frames, hop as f64 / sr as f64)
+}
+
 fn keys(c: &[f64; 12]) -> Vec<KeyGuess> {
     if c.iter().all(|v| *v <= 0.0) {
         return vec![];
