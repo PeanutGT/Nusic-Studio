@@ -19,7 +19,7 @@ which keep their original licenses.
 ## Linked libraries
 
 - **LAME** (via the `mp3lame-encoder` crate), LGPL-2.0, statically linked for mp3 export.
-  Its source is available upstream; you may replace it with another build.
+  Not covered by the Nusic Studio license restrictions. Its source is available upstream; it may be replaced with another build under LGPL terms.
 - Other Rust and npm dependencies are MIT, Apache-2.0, BSD or MPL-2.0; see each
   package's own license (`Cargo.lock`, `package-lock.json`).
 

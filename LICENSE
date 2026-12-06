@@ -25,8 +25,10 @@ components keep their own licenses; see THIRD_PARTY_NOTICES.md.
 
 5. Any breach of this license terminates your rights under it.
 
-6. Third-party components are not covered by this license. Where their licenses
-   grant you more rights (for example the LGPL right to replace the LAME
-   library), those rights are unaffected.
+6. Scope. The restrictions above apply only to the Nusic Studio program
+   written by PeanutGT. Third-party components (for example the LAME mp3
+   encoder, basic-pitch, ADTOF and other libraries) are not covered by this
+   license and are not subject to its no-modification rules; each keeps its own
+   license, as listed in THIRD_PARTY_NOTICES.md.
 
 To request permission, contact PeanutGT via https://github.com/PeanutGT.
