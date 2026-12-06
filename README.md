@@ -10,18 +10,26 @@
 |---|---|---|
 | A0 | 骨架：Tauri + React、Windows CI、安裝檔 | ✅ |
 | A1 | 引擎橋接：啟動／監控／取消 ACE-Step worker | ✅ |
-| A2 | 核心搬家：設定、參數目錄、風格／情緒／詞庫、規劃、佇列、作品庫 | 🛠 已合併，待實測 |
-| A3 | 後製與品檢：線性增益響度、品檢、匯出 | 🛠 已合併，待實測 |
+| A2 | 核心搬家：設定、參數目錄、風格／情緒／詞庫、規劃、佇列、作品庫 | ✅ |
+| A3 | 後製與品檢：線性增益響度、品檢、匯出 | ✅ |
 | E1 | 聽與剪的基礎：波形、播放、版本 A/B、區段選取、非破壞編輯清單＋復原／重做、調參即時試聽（作品庫試聽從 A4 移到這裡） | ✅ |
-| A4 | 完整介面：建立頁進階、佇列、設定頁參數表 | 🛠 已合併，待實測 |
-| A5 | 安裝與發佈：首次啟動精靈、安裝檔、Releases、自動更新 | 🛠 已合併，待實測 |
-| E2 | 一鍵母帶：預設、前後響度／真峰值／品檢對照 | 🛠 已合併，待實測 |
-| E3 | 簡易多軌混音：2–8 軌、音量／聲相／靜音／獨奏、交叉淡化、混音與 stems 匯出 | 🛠 已合併，待實測 |
-| E4 | 預設效果組：EQ 與一鍵音色（溫暖、明亮、柔化高頻…） | 🛠 已合併，待實測 |
+| A4 | 完整介面：建立頁進階、佇列、設定頁參數表 | ✅ |
+| A5 | 安裝與發佈：首次啟動精靈、安裝檔、Releases、自動更新 | ✅ |
+| E2 | 一鍵母帶：預設、前後響度／真峰值／品檢對照 | ✅ |
+| E3 | 簡易多軌混音：2–8 軌、音量／聲相／靜音／獨奏、交叉淡化、混音與 stems 匯出 | ✅ |
+| E4 | 預設效果組：EQ 與一鍵音色（溫暖、明亮、柔化高頻…） | ✅ |
 | E5 | 進階編輯：音量自動化、局部重畫／cover、BPM／調性偵測、專案存檔、分軌 | 🛠 已合併，待實測 |
-| E6 | 完整 DAW 化：錄音、MIDI、外掛、頻譜圖等，開工前另做規劃 | ⬜ 最後 |
+| E6 | 完整 DAW 化：頻譜圖、節拍格線與節拍器、內建效果、MIDI 軌與鋼琴捲簾、錄音、VST3／CLAP 外掛（範圍見計畫） | 🚧 開發中 |
 
 🚧 開發中、🛠 已合併待 Peanut 實測、✅ 驗收通過。驗收條件沿用 NutsSkills `skills/music-studio/progress.md` 的「App 路線」，之後進度只記在這裡。E 系列（剪輯與混音）的範圍、順序與待決事項見 [docs/editing-mixing-plan.md](docs/editing-mixing-plan.md)。
+
+## 範例
+
+用 Nusic Studio 產生的曲子（風格「lo-fi」，約 4 分 8 秒，未再後製）：
+
+- [▶ 試聽 lo-fi-chill_v2.mp3](https://github.com/PeanutGT/Nusic-Studio/raw/main/docs/samples/lo-fi-chill_v2.mp3)（瀏覽器會直接播放；檔案在 [docs/samples/](docs/samples/)）
+
+送給 ACE-Step 的 caption：`lo-fi hip hop, instrumental, Rhodes piano, minor seventh and ninth chords, low drone, calm, soothing, peaceful, nostalgic, warm, sentimental, melancholic, wistful, bittersweet`
 
 ## 安裝
 
