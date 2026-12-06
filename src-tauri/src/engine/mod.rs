@@ -288,7 +288,15 @@ impl Engine {
             if g.generation != generation {
                 return; // this worker was stopped on purpose
             }
+            let timed_out = matches!(&event, Event::Error { code, .. } if code == "timeout");
             apply(&mut g.status, event);
+            if timed_out {
+                // ACE-Step's diffusion thread keeps running on the GPU after its time limit:
+                // only a fresh worker gets the VRAM back. The next job starts one.
+                self.kill_locked(&mut g);
+                self.publish(g);
+                return;
+            }
             self.publish(g);
         }
         // stdout closed: the worker exited. Unexpected unless we stopped it.

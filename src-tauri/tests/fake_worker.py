@@ -5,6 +5,7 @@ Behaviour is picked by the request caption:
     "slow"     emits one diffusing phase, then sleeps (to test cancel)
     "crash"    emits one phase, then exits with code 3
     "error"    emits an error event
+    "timeout"  emits a timeout error event, then keeps running (like ACE-Step's leftover thread)
 """
 import json
 import sys
@@ -40,6 +41,10 @@ def main():
         if caption == "slow":
             emit("phase", job=job, name="diffusing", pct=0.3, detail="")
             time.sleep(60)
+        if caption == "timeout":
+            emit("error", job=job, code="timeout", message="still running after 600 s", hint="")
+            emit("ready", models_loaded=True, vram_total_gb=4.0, vram_free_gb=0.2)
+            continue
         if caption == "error":
             emit("error", job=job, code="generate", message="boom", hint="try again")
         else:

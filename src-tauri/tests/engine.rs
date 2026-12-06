@@ -171,6 +171,18 @@ fn worker_error_event_fails_the_job_but_keeps_the_worker() {
 }
 
 #[test]
+fn timeout_fails_the_job_and_replaces_the_worker() {
+    let (e, rx) = engine();
+    let ws = workspace("timeout");
+    e.generate(&launch(), submit(&ws, Path::new("/ace"), "timeout")).unwrap();
+    let s = wait_until(&rx, "failed and stopped", |s| job_status(s) == Some(JobStatus::Failed) && s.state == WorkerState::Stopped);
+    assert_eq!(s.job.unwrap().error.unwrap().code, "timeout");
+    assert_eq!(s.pid, None, "the worker that still holds the GPU is gone");
+    e.generate(&launch(), submit(&ws, Path::new("/ace"), "ok")).unwrap();
+    wait_until(&rx, "done after timeout", |s| job_status(s) == Some(JobStatus::Done));
+}
+
+#[test]
 fn missing_python_is_a_clear_error() {
     let (e, _rx) = engine();
     let bad = Launch { program: "definitely-not-a-python-xyz".into(), args: vec![], cwd: std::env::temp_dir() };
