@@ -66,4 +66,4 @@ CI（`.github/workflows/ci.yml`）在 Windows 上跑型別檢查、`cargo test`�
 
 ## 授權
 
-Apache-2.0。匯出 mp3 用的 LAME 以原始碼形式靜態連結（LGPL-2.0；本專案原始碼公開，可自行換掉 LAME 重新建置）；其他音訊套件為 MIT／Apache-2.0／BSD／MPL-2.0。
+自 0.9.0 起為自用授權（source-available，非開源）：可下載、執行、閱讀原始碼供個人非商業使用；未經作者書面同意，不得修改、散布或商用。全文見 [LICENSE](LICENSE)。0.8.x 以前已發佈的版本維持當時的 Apache-2.0。第三方元件（basic-pitch、ADTOF、LAME 等）沿用各自授權，見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

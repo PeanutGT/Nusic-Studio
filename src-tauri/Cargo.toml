@@ -3,7 +3,7 @@ name = "nusic-studio"
 version = "0.8.0"
 description = "Nusic Studio: local AI music studio"
 authors = ["PeanutGT"]
-license = "Apache-2.0"
+license-file = "../LICENSE"
 edition = "2024"
 
 [lib]
