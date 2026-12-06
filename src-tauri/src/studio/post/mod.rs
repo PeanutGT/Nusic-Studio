@@ -8,3 +8,4 @@ pub mod dynamics;
 pub mod eq;
 pub mod musical;
 pub mod ops;
+pub mod spectrogram;
