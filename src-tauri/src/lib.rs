@@ -259,6 +259,24 @@ async fn music_analyze(state: State<'_, AppState>, id: String, variant: i64, ops
     .map_err(|e| EngineError::new("analyze", e, ""))
 }
 
+/// Spectrogram of a preview the editor is playing (milestone E6a). Only files in the preview
+/// folder are read, so the page cannot ask for arbitrary paths.
+#[tauri::command]
+async fn spectrogram(state: State<'_, AppState>, path: String, cols: usize) -> Result<studio::post::spectrogram::Spectrogram, EngineError> {
+    let dir = state.preview_dir.canonicalize().map_err(|e| err(format!("no preview folder: {e}")))?;
+    let file = PathBuf::from(&path).canonicalize().map_err(|e| err(format!("cannot open {path}: {e}")))?;
+    if !file.starts_with(&dir) {
+        return Err(err(format!("{path} is not a preview file")));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let audio = studio::post::audio::decode(&file)?;
+        Ok::<_, String>(studio::post::spectrogram::spectrogram(&audio, cols))
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(|e| EngineError::new("spectrogram", e, ""))
+}
+
 async fn edit_view(state: &State<'_, AppState>, take: &Value, id: &str, variant: i64, ops: Vec<studio::edit::EditOp>, save: bool) -> Result<studio::edit::View, EngineError> {
     let src = variant_path(take, variant)?;
     let dir = PathBuf::from(take["dir"].as_str().unwrap_or(""));
@@ -705,6 +723,7 @@ pub fn run() {
             edit_open,
             edit_render,
             music_analyze,
+            spectrogram,
             master_preview,
             mix_list,
             mix_get,
