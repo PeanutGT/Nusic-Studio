@@ -16,6 +16,7 @@ pub mod plan;
 pub mod post;
 pub mod pyrandom;
 pub mod queue;
+pub mod record;
 pub mod soundfont;
 pub mod stems;
 pub mod takes;

@@ -8,6 +8,7 @@ import { t } from "./i18n";
 import EffectsEditor, { fxActive, fxSummary } from "./Effects";
 
 import PianoRoll, { pickMidi, saveMidi, useSoundFonts } from "./PianoRoll";
+import Recorder from "./Recorder";
 import ToneEditor from "./Tone";
 import {
   errorText,
@@ -23,6 +24,7 @@ import {
   type MidiPart,
   type MixTempo,
   type Musical,
+  type Recorded,
   type TonePreset,
   type VersionInfo,
 } from "./types";
@@ -193,7 +195,18 @@ function Num({ id, value, min, max, step, onCommit }: { id: string; value: numbe
 }
 
 /** Arrange take variants on 1–8 tracks, balance them and export the mix and per-track stems. */
-export default function Mixer({ takes, presets, tones }: { takes: Take[]; presets: LoudnessPreset[]; tones: TonePreset[] }) {
+export default function Mixer({
+  takes,
+  presets,
+  tones,
+  onTakesChanged,
+}: {
+  takes: Take[];
+  presets: LoudnessPreset[];
+  tones: TonePreset[];
+  /** A new take was made here (a recording): the library should reload. */
+  onTakesChanged?: () => void;
+}) {
   const eqPanel = useRef<HTMLDivElement>(null);
   const [list, setList] = useState<MixSummary[] | null>(null);
   const [hist, setHist] = useState<{ stack: Mix[]; at: number; tag: string } | null>(null);
@@ -521,6 +534,37 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
     });
     setSelClip({ track: ti, clip: mix.tracks[ti].clips.length });
     setSelTrack(ti);
+  };
+  // ---- recording (E6e) ----
+  const recFrom = useRef(0);
+  /** The audio track a recording goes to: the selected one, else a new track (null = full). */
+  const recTarget = (m: Mix): number | null => (m.tracks[selTrack] && !m.tracks[selTrack].midi ? selTrack : m.tracks.length < MAX_TRACKS ? -1 : null);
+  /** A track whose clips would overlap [a, b) (overlapping clips crossfade, which an overdub must not). */
+  const busyAt = (ti: number, a: number, b: number) => mix!.tracks[ti].clips.some((c, ci) => c.start < b && a < c.start + clipLen(ti, ci));
+  const onRecorded = (r: Recorded) => {
+    if (!mix) return;
+    const start = Math.round(r.start * 1000) / 1000;
+    const end = start + r.seconds;
+    let target = recTarget(mix);
+    if (target !== null && target >= 0 && busyAt(target, start, end)) {
+      // the selected track already plays there: the next free audio track, else a new one
+      const free = mix.tracks.findIndex((tr, ti) => !tr.midi && !busyAt(ti, start, end));
+      target = free >= 0 ? free : mix.tracks.length < MAX_TRACKS ? -1 : target;
+    }
+    if (target === null) return setErr(t.rec.noTrack);
+    const ti = target < 0 ? mix.tracks.length : target;
+    const name = target < 0 ? t.mix.defaultTrack(ti + 1) : mix.tracks[ti].name;
+    change((m) => {
+      if (target < 0) m.tracks.push(newTrack(ti + 1));
+      // no snapping: the start is where the take was measured to belong
+      m.tracks[ti].clips.push({ take: r.take_id, variant: r.variant, start, offset: 0, length: null, gain_db: 0, fade_in: 0, fade_out: 0 });
+      return m;
+    });
+    setSelTrack(ti);
+    setSelClip({ track: ti, clip: target < 0 ? 0 : mix.tracks[ti].clips.length });
+    setPos((at.current = recFrom.current));
+    setNote(t.rec.done(fmtTime(r.seconds), name));
+    onTakesChanged?.();
   };
   const removeClip = (r: ClipRef) => {
     change((m) => {
@@ -862,6 +906,22 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
                 <span className="muted">{t.mix.tempo.loopHint}</span>
               )}
             </div>
+            <Recorder
+              preview={view && view.mix === mix && !busy ? view.view.preview : null}
+              from={pos}
+              bpm={tempo?.bpm ?? null}
+              title={t.rec.takeTitle(mix.name)}
+              target={(() => {
+                const r = recTarget(mix);
+                return r === null ? null : r < 0 ? t.rec.newTrack : mix.tracks[r].name;
+              })()}
+              onStart={() => {
+                audio.current?.pause();
+                recFrom.current = pos;
+              }}
+              onProgress={(s) => setPos((at.current = recFrom.current + s))}
+              onDone={onRecorded}
+            />
             {v && (
               <div className="chips small-text">
                 {v.peak_db > 0 ? <span className="chip warn">{t.clipWarn(v.peak_db)}</span> : <span className="muted">{t.samplePeak(v.peak_db)}</span>}

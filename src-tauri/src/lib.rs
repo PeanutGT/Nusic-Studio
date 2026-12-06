@@ -44,6 +44,7 @@ struct AppState {
     stems: studio::stems::Stems,
     midi_cache: Arc<studio::midi::RenderCache>,
     soundfonts: Arc<studio::soundfont::SoundFonts>,
+    recorder: Arc<studio::record::Recorder>,
 }
 
 fn lock_settings(s: &Mutex<Settings>) -> Settings {
@@ -525,6 +526,49 @@ async fn mix_export(state: State<'_, AppState>, mix: studio::mix::Mix, input: st
     .map_err(|e| EngineError::new("mix", e, ""))
 }
 
+/// Recording (E6e): input devices of the system's default audio host.
+#[tauri::command]
+async fn record_devices() -> Result<Vec<studio::record::Device>, EngineError> {
+    let rec = |e: String| EngineError::new("record", e, "");
+    tauri::async_runtime::spawn_blocking(studio::record::devices).await.map_err(|e| err(e.to_string()))?.map_err(rec)
+}
+
+/// Start recording; with `play`, the given mix preview plays from `from` (overdub).
+/// Only files in the preview folder can be played.
+#[tauri::command]
+async fn record_start(state: State<'_, AppState>, input: studio::record::StartInput) -> Result<studio::record::Status, EngineError> {
+    let rec = |e: String| EngineError::new("record", e, "");
+    let play = match &input.play {
+        Some(p) => {
+            let dir = state.preview_dir.canonicalize().map_err(|e| rec(e.to_string()))?;
+            let path = p.canonicalize().map_err(|e| rec(format!("{}: {e}", p.display())))?;
+            if !path.starts_with(&dir) {
+                return Err(rec("only mix previews can be played while recording".into()));
+            }
+            Some(state.edit_cache.decode(&path).map_err(rec)?)
+        }
+        None => None,
+    };
+    let recorder = state.recorder.clone();
+    tauri::async_runtime::spawn_blocking(move || recorder.start(input, play)).await.map_err(|e| err(e.to_string()))?.map_err(rec)
+}
+
+#[tauri::command]
+fn record_status(state: State<'_, AppState>) -> studio::record::Status {
+    state.recorder.status()
+}
+
+/// Stop recording. Kept recordings become a new take; the answer says where it goes in the mix.
+#[tauri::command]
+async fn record_stop(state: State<'_, AppState>, input: studio::record::StopInput) -> Result<Option<studio::record::Recorded>, EngineError> {
+    let lib = state.library()?;
+    let recorder = state.recorder.clone();
+    tauri::async_runtime::spawn_blocking(move || recorder.stop(&lib.out_root, &input))
+        .await
+        .map_err(|e| err(e.to_string()))?
+        .map_err(|e| EngineError::new("record", e, ""))
+}
+
 /// SoundFonts for MIDI tracks (E6d): banks in the workspace folder and the default bank's download.
 #[tauri::command]
 async fn soundfont_status(state: State<'_, AppState>) -> Result<studio::soundfont::Status, EngineError> {
@@ -698,7 +742,7 @@ pub fn run() {
             let setup_layout = setup::Layout { root: app.path().app_local_data_dir()?.join("engine") };
             let preview_dir = app.path().app_cache_dir()?.join("preview");
             let _ = std::fs::remove_dir_all(&preview_dir); // previews are throwaway; start clean
-            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), mix_cache: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script, setup, setup_layout, stems: Default::default(), midi_cache: Default::default(), soundfonts: Default::default() });
+            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), mix_cache: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script, setup, setup_layout, stems: Default::default(), midi_cache: Default::default(), soundfonts: Default::default(), recorder: Default::default() });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -733,6 +777,10 @@ pub fn run() {
             mix_export,
             soundfont_status,
             soundfont_install,
+            record_devices,
+            record_start,
+            record_status,
+            record_stop,
             midi_import,
             midi_export,
             mix_versions,

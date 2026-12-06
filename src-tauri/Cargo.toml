@@ -25,6 +25,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 symphonia = { version = "0.5", default-features = false, features = ["flac", "wav", "pcm", "mp3", "ogg", "vorbis"] }
 ebur128 = "0.1.11"
 hound = "3.5.1"
+cpal = "0.18"
 flacenc = "0.5.1"
 rustfft = "6.4.1"
 mp3lame-encoder = "0.3.0"
