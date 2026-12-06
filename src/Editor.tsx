@@ -772,7 +772,7 @@ export default function Editor({
           <h4>{t.plug.title}</h4>
           <span className="muted small-text">{chainOf(ops).length ? opText({ op: "plugins", chain: chainOf(ops) }) || t.plug.allBypassed : t.plug.none}</span>
         </summary>
-        <PluginChain value={chainOf(ops)} disabled={!ready} onChange={(c) => commit(withChain(ops, c))} />
+        <PluginChain key={`plug-${take.id}-${variant}`} value={chainOf(ops)} disabled={!ready} onChange={(c) => commit(withChain(ops, c))} />
         <p className="muted small-text">{t.plug.editHint}</p>
       </details>
 

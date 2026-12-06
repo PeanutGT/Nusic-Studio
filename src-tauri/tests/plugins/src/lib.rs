@@ -1,11 +1,14 @@
 //! "Nusic Test Gain": output = input × gain, delayed by `LATENCY` frames, reported as latency.
 //! The gain is the plugin state (4 bytes, f32 LE, default 0.5). Exported as CLAP (this file)
-//! and VST3 (`vst3.rs`) from one library, to test the host end to end.
+//! and VST3 (`vst3.rs`) from one library, to test the host end to end. Parameter 0 is the gain
+//! too (CLAP: plain 0–4; VST3: normalized gain / 4), for the plugin-window tests.
 
 mod vst3_plugin;
 
 use clack_extensions::audio_ports::{AudioPortFlags, AudioPortInfo, AudioPortInfoWriter, AudioPortType, PluginAudioPorts, PluginAudioPortsImpl};
 use clack_extensions::latency::{PluginLatency, PluginLatencyImpl};
+use clack_extensions::params::{ParamDisplayWriter, ParamInfo, ParamInfoFlags, ParamInfoWriter, PluginAudioProcessorParams, PluginMainThreadParams, PluginParams};
+use clack_plugin::events::event_types::ParamValueEvent;
 use clack_extensions::state::{PluginState, PluginStateImpl};
 use clack_plugin::prelude::*;
 use clack_plugin::stream::{InputStream, OutputStream};
@@ -40,6 +43,55 @@ impl PluginStateImpl for Main<'_> {
     }
 }
 
+fn take_gain(shared: &Shared, input: &InputEvents) {
+    for e in input.iter() {
+        if let Some(p) = e.as_event::<ParamValueEvent>() {
+            if p.param_id().map(|i| i.get()) == Some(0) {
+                shared.gain.store((p.value() as f32).to_bits(), Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+impl PluginMainThreadParams for Main<'_> {
+    fn count(&self) -> u32 {
+        1
+    }
+    fn get_info(&self, index: u32, info: &mut ParamInfoWriter) {
+        if index == 0 {
+            info.set(&ParamInfo {
+                id: ClapId::new(0),
+                flags: ParamInfoFlags::IS_AUTOMATABLE,
+                cookie: Default::default(),
+                name: b"Gain",
+                module: b"",
+                min_value: 0.0,
+                max_value: 4.0,
+                default_value: DEFAULT_GAIN as f64,
+            });
+        }
+    }
+    fn get_value(&self, id: ClapId) -> Option<f64> {
+        (id.get() == 0).then(|| f32::from_bits(self.shared.gain.load(Ordering::Relaxed)) as f64)
+    }
+    fn value_to_text(&self, _id: ClapId, value: f64, writer: &mut ParamDisplayWriter) -> std::fmt::Result {
+        use std::fmt::Write as _;
+        write!(writer, "{value:.2}")
+    }
+    fn text_to_value(&self, _id: ClapId, text: &std::ffi::CStr) -> Option<f64> {
+        text.to_str().ok()?.trim().parse().ok()
+    }
+    fn flush(&self, input: &InputEvents, _output: &mut OutputEvents) {
+        take_gain(self.shared, input);
+    }
+}
+
+impl PluginAudioProcessorParams for Processor<'_> {
+    fn flush(&mut self, input: &InputEvents, _output: &mut OutputEvents) {
+        take_gain(self.shared, input);
+    }
+}
+
 impl PluginLatencyImpl for Main<'_> {
     fn get(&self) -> u32 {
         LATENCY as u32
@@ -70,7 +122,7 @@ impl Plugin for Gain {
     type MainThread<'a> = Main<'a>;
 
     fn declare_extensions(builder: &mut PluginExtensions<Self>, _shared: Option<&Shared>) {
-        builder.register::<PluginState>().register::<PluginLatency>().register::<PluginAudioPorts>();
+        builder.register::<PluginState>().register::<PluginLatency>().register::<PluginAudioPorts>().register::<PluginParams>();
     }
 }
 

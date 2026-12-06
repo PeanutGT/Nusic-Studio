@@ -4,7 +4,7 @@
 //!   cargo build --release --manifest-path tests/plugins/Cargo.toml
 //!   NUSIC_TEST_PLUGINS=tests/plugins/target/release cargo test --test plugin_host -- --ignored
 
-use nusic_studio_lib::plugin_host::proto::{Format, Slot, HOST_ARG};
+use nusic_studio_lib::plugin_host::proto::{Format, Request, Slot, HOST_ARG};
 use nusic_studio_lib::studio::plugins::PluginHost;
 use nusic_studio_lib::studio::post::audio::Audio;
 use std::path::{Path, PathBuf};
@@ -93,5 +93,76 @@ fn scans_and_renders_clap_and_vst3_with_state_and_latency() {
     let edited = render(&a, &[EditOp::Gain { db: -6.0, start: None, end: None }, EditOp::Plugins { chain: vec![slot(v, Some(2.0))] }]).unwrap();
     let g = 10f32.powf(-6.0 / 20.0) * 2.0;
     assert!((edited.frames[2500][0] - a.frames[2500][0] * g).abs() < 1e-5);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn gain_state(g: f32) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(g.to_le_bytes())
+}
+
+fn state_gain(v: &serde_json::Value) -> Option<f32> {
+    use base64::Engine;
+    let b = base64::engine::general_purpose::STANDARD.decode(v["state"].as_str()?).ok()?;
+    let b = if b.starts_with(b"NV3S") { b[8..12].to_vec() } else { b }; // VST3: component half first
+    Some(f32::from_le_bytes(b.get(..4)?.try_into().ok()?))
+}
+
+/// The plugin-window path (E6f-2) without a window: an edit "made in the window" reaches the
+/// plugin's audio side and comes back as a `state` event, and as the final state on close.
+#[test]
+#[ignore]
+fn window_edits_come_back_as_state() {
+    let Ok(dir) = std::env::var("NUSIC_TEST_PLUGINS") else { return };
+    let root = std::env::temp_dir().join(format!("nusic-plugin-win-{}", std::process::id()));
+    let (clap, vst3) = install(Path::new(&dir), &root);
+    let h = host(&root);
+    let events: std::sync::Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>> = Default::default();
+    let sink = events.clone();
+    h.on_event(move |ev, data| sink.lock().unwrap().push((ev.to_string(), data.clone())));
+    let wait = |ev: &str, key: &str| -> serde_json::Value {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some((_, d)) = events.lock().unwrap().iter().find(|(e, d)| e == ev && d["key"] == key) {
+                return d.clone();
+            }
+            assert!(std::time::Instant::now() < until, "no {ev} event for {key}: {:?}", events.lock().unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    // (format, file, id, parameter value meaning gain 3.0)
+    let cases = [(Format::Clap, clap, "studio.nusic.test-gain".to_string(), 3.0), (Format::Vst3, vst3.clone(), String::new(), 0.75)];
+    let vst3_id = h.scan(&[root.to_string_lossy().into_owned()]).unwrap().plugins.into_iter().find(|p| p.format == Format::Vst3 && p.path == vst3.to_string_lossy()).unwrap().id;
+    let a = ramp(3000);
+    for (format, path, id, value) in cases {
+        let id = if id.is_empty() { vst3_id.clone() } else { id };
+        let slot = Slot { format, path: path.to_string_lossy().into_owned(), id, name: "Nusic Test Gain".into(), state: Some(gain_state(1.0)), bypass: false };
+        let key = format!("{format:?}");
+        let opened = h.open(&key, &slot, "", true).unwrap();
+        assert_eq!(opened["opened"], true);
+        assert_eq!(h.open(&key, &slot, "", true).unwrap()["opened"], false, "same key: the open window is reused");
+        h.request(Request::SetParam { key: key.clone(), param: 0, value }, std::time::Duration::from_secs(10)).unwrap();
+        let st = wait("state", &key);
+        assert_eq!(state_gain(&st), Some(3.0), "{key}: {st}");
+        h.close(&key).unwrap();
+        let closed = wait("closed", &key);
+        assert_eq!(state_gain(&closed), Some(3.0), "{key}: {closed}");
+        // the state from the window renders as the window showed it
+        let out = h.render(&[Slot { state: closed["state"].as_str().map(String::from), ..slot.clone() }], &a).unwrap();
+        assert!((out.frames[2000][0] - a.frames[2000][0] * 3.0).abs() < 1e-5, "{key}");
+    }
+    // real windows: only on Windows; the test plugins have no view of their own, so the host
+    // creates its window, finds nothing to put in it, and says so
+    let fx = Slot { format: Format::Clap, path: root.join("vendor/NusicTestGain.clap").to_string_lossy().into_owned(), id: "studio.nusic.test-gain".into(), name: String::new(), state: None, bypass: false };
+    let e = h.open("w", &fx, "", false).unwrap_err();
+    if cfg!(windows) {
+        assert!(e.contains("has no window"), "{e}");
+        let e = h.open("w3", &Slot { format: Format::Vst3, path: vst3.to_string_lossy().into_owned(), id: vst3_id.clone(), ..fx.clone() }, "", false).unwrap_err();
+        assert!(e.contains("has no window"), "{e}");
+        assert!(h.request(Request::Ping, std::time::Duration::from_secs(5)).is_ok(), "the window host survives");
+    } else {
+        assert!(e.contains("only available on Windows"), "{e}");
+    }
+    h.stop();
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::ptr;
 use vst3::Steinberg::Vst::{
     BusInfo, BusTypes_, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler, IComponentTrait, IEditController,
-    IEditControllerTrait, IoMode, MediaTypes_, ParamID, ParamValue, ParameterInfo, ProcessData, ProcessSetup, RoutingInfo, SpeakerArrangement, String128,
+    IEditControllerTrait, IParamValueQueueTrait, IParameterChangesTrait, IoMode, MediaTypes_, ParamID, ParamValue, ParameterInfo, ProcessData, ProcessSetup, RoutingInfo, SpeakerArrangement, String128,
     TChar,
 };
 use vst3::Steinberg::{
@@ -57,7 +57,7 @@ impl IPluginFactoryTrait for Factory {
             if std::slice::from_raw_parts(cid.cast::<u8>(), 16) != std::slice::from_raw_parts(CID.as_ptr().cast::<u8>(), 16) {
                 return kInvalidArgument;
             }
-            let g = ComWrapper::new(GainVst { gain: Cell::new(DEFAULT_GAIN), line: RefCell::new([vec![0.0; LATENCY], vec![0.0; LATENCY]]), at: Cell::new(0) });
+            let g = ComWrapper::new(GainVst { gain: Cell::new(DEFAULT_GAIN), edit: Cell::new(DEFAULT_GAIN as f64 / 4.0), line: RefCell::new([vec![0.0; LATENCY], vec![0.0; LATENCY]]), at: Cell::new(0) });
             let iid = &*(iid.cast::<[u8; 16]>());
             let raw: *mut c_void = if *iid == IComponent::IID || *iid == FUnknown::IID || *iid == IPluginBase::IID {
                 g.to_com_ptr::<IComponent>().unwrap().into_raw().cast()
@@ -75,7 +75,10 @@ impl IPluginFactoryTrait for Factory {
 }
 
 struct GainVst {
+    /// The processor's gain (what renders and the component state use).
     gain: Cell<f32>,
+    /// The controller's normalized value (gain / 4); reaches `gain` only through `process`.
+    edit: Cell<f64>,
     line: RefCell<[Vec<f32>; 2]>,
     at: Cell<usize>,
 }
@@ -178,6 +181,18 @@ impl IAudioProcessorTrait for GainVst {
     }
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         let d = unsafe { &mut *data };
+        if let Some(changes) = unsafe { ComRef::from_raw(d.inputParameterChanges) } {
+            unsafe {
+                for i in 0..changes.getParameterCount() {
+                    let Some(q) = ComRef::from_raw(changes.getParameterData(i)) else { continue };
+                    let (mut off, mut v) = (0, 0.0);
+                    let n = q.getPointCount();
+                    if q.getParameterId() == 0 && n > 0 && q.getPoint(n - 1, &mut off, &mut v) == kResultOk {
+                        self.gain.set((v * 4.0) as f32);
+                    }
+                }
+            }
+        }
         let n = d.numSamples as usize;
         if d.numInputs < 1 || d.numOutputs < 1 {
             return kResultOk;
@@ -206,7 +221,10 @@ impl IAudioProcessorTrait for GainVst {
 }
 
 impl IEditControllerTrait for GainVst {
-    unsafe fn setComponentState(&self, _state: *mut IBStream) -> tresult {
+    unsafe fn setComponentState(&self, state: *mut IBStream) -> tresult {
+        if let Some(g) = read_gain(state) {
+            self.edit.set(g as f64 / 4.0);
+        }
         kResultOk
     }
     unsafe fn setState(&self, _state: *mut IBStream) -> tresult {
@@ -216,10 +234,21 @@ impl IEditControllerTrait for GainVst {
         kResultOk
     }
     unsafe fn getParameterCount(&self) -> i32 {
-        0
+        1
     }
-    unsafe fn getParameterInfo(&self, _i: i32, _info: *mut ParameterInfo) -> tresult {
-        kInvalidArgument
+    unsafe fn getParameterInfo(&self, i: i32, info: *mut ParameterInfo) -> tresult {
+        if i != 0 || info.is_null() {
+            return kInvalidArgument;
+        }
+        let p = unsafe { &mut *info };
+        p.id = 0;
+        for (d, c) in p.title.iter_mut().zip("Gain".encode_utf16().chain(std::iter::once(0))) {
+            *d = c;
+        }
+        p.stepCount = 0;
+        p.defaultNormalizedValue = DEFAULT_GAIN as f64 / 4.0;
+        p.flags = 1; // kCanAutomate
+        kResultOk
     }
     unsafe fn getParamStringByValue(&self, _id: ParamID, _v: ParamValue, _s: *mut String128) -> tresult {
         kInvalidArgument
@@ -233,10 +262,13 @@ impl IEditControllerTrait for GainVst {
     unsafe fn plainParamToNormalized(&self, _id: ParamID, v: ParamValue) -> ParamValue {
         v
     }
-    unsafe fn getParamNormalized(&self, _id: ParamID) -> ParamValue {
-        0.0
+    unsafe fn getParamNormalized(&self, id: ParamID) -> ParamValue {
+        if id == 0 { self.edit.get() } else { 0.0 }
     }
-    unsafe fn setParamNormalized(&self, _id: ParamID, _v: ParamValue) -> tresult {
+    unsafe fn setParamNormalized(&self, id: ParamID, v: ParamValue) -> tresult {
+        if id == 0 {
+            self.edit.set(v);
+        }
         kResultOk
     }
     unsafe fn setComponentHandler(&self, _h: *mut IComponentHandler) -> tresult {

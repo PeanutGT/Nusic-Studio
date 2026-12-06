@@ -66,6 +66,22 @@ pub enum Request {
     },
     /// Run `input` (raw f32 stereo at `sr`) through the chain into `output`, same length.
     Render { chain: Vec<Slot>, sr: u32, input: String, output: String },
+    /// Open the plugin's own window for `key`, or bring it to the front. While it is open the
+    /// host sends `state` events (`{key, state}`) when the plugin's state changes, and `closed`
+    /// (`{key, state}`) when the window closes. `headless` = no window (tests).
+    Open {
+        key: String,
+        slot: Slot,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        headless: bool,
+    },
+    /// Close the window for `key` (a `closed` event follows).
+    Close { key: String },
+    /// Change a parameter as the plugin's window would (tests). `value` is normalized (VST3) or
+    /// plain (CLAP).
+    SetParam { key: String, param: u32, value: f64 },
     Ping,
 }
 
