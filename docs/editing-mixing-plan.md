@@ -1,6 +1,6 @@
 # 剪輯與混音計畫（E 系列）
 
-定位：**輕量的「整理＋混音＋一鍵母帶」工作台，不是完整 DAW**。生成完直接聽、挑版本、剪、混、母帶、匯出。完整 DAW 功能不是不做，而是排在最後（E6）。
+定位：**輕量的「整理＋混音＋一鍵母帶」工作台，不是完整 DAW**。生成完直接聽、挑版本、剪、混、母帶、匯出。完整 DAW 功能不是不做，而是排在後面（E6）；E7 把生成的音訊轉成 MIDI。
 
 這份計畫來自 2026-12 對 Audacity、BandLab、GarageBand、Soundtrap、Ocenaudio、Reaper、Suno Studio 的功能比較，對照本 repo 現況整理而成。
 
@@ -142,3 +142,33 @@ E6f 的取捨（Peanut 2026-12-06 決定做完整第三方外掛）：外掛的�
 
 1. ~~分軌用哪個模型、在 4GB 上的速度~~：demucs htdemucs，已在 MSI 實測（見 E5 實作）。
 2. repaint 在 4GB 上的耗時與品質尚未實測；worker 需要新增任務類型。
+
+## E7 音訊轉 MIDI（2026-12 規劃）
+
+目標：把生成的曲子轉成多軌 MIDI，放進 E6d 的 MIDI 軌（鋼琴捲簾可改、SoundFont 重新合成、匯出 .mid）。Peanut 2026-12-06 決定走**先分軌、再逐軌轉譜**，不用整首一次轉多樂器的 MT3／YourMT3 類模型：每個 stem 只有一種樂器，可以用專門的轉譜模型，也能沿用 E5 分軌與之後的 E6g 細分軌。
+
+流程：作品（套用編輯清單後）→ 分軌（E5 htdemucs 4 軌；之後可選 htdemucs_6s 或 E6g）→ 每軌依類型選轉譜器 → Rust 整理音符（拍子對齊、最短音長、音域）→ 開一個新混音：每個 stem 一條 MIDI 軌（GM 樂器依 stem 預設、可改），原 stem 音訊放在靜音的音訊軌方便對照。原作品不動。
+
+| stem | 預定轉譜器 | 理由 |
+|---|---|---|
+| 鼓 | ADTOF（PyTorch 移植版，5 類：大鼓、小鼓、筒鼓、腳踏鈸、銅鈸）→ GM 鼓組 | 用真實音樂資料訓練，比 MT3 類的鼓好；備案：E6g DrumSep 再細分 5 軌後在 Rust 做起音偵測 |
+| 貝斯、其他、吉他 | basic-pitch（Spotify，約 1.7 萬參數，不分樂器的多音轉譜，含 pitch bend；用 PyTorch 移植版沿用 ACE-Step 的 torch） | 很小、CPU 就快；貝斯限制音域並偏向單音 |
+| 鋼琴（6 軌以上才有） | Transkun（MAESTRO v3 音符起點 F1 98.3%、含結束 93.5%，有力度與延音踏板，12.9M 參數） | 鋼琴專用模型明顯比通用的準 |
+| 人聲 | SOME（OpenVPI，MIT，歌聲轉 MIDI，處理滑音與顫音）；備案 basic-pitch | 人聲音高連續，通用模型會切成很多碎音 |
+
+技術決定：
+
+- 和 E5 分軌一樣做成**外掛**：`uv pip install --target <引擎資料夾>/midi/site`，沿用 ACE-Step 環境的 PyTorch，第一次使用時安裝；模型權重第一次用到時下載。轉譜在 Python worker（`resources/transcribe_worker.py`），輸出每個 stem 的音符 JSON（秒、音高、力度、pitch bend），**音符整理與寫進混音都在 Rust**，所以同一份轉譜結果可以重新調整而不必再跑模型。
+- 拍子：用 E5 的 BPM 與拍點偵測（或 E6b 混音的速度）把秒換成拍；「對齊格線」強度可調（0 = 保留原始時間）。
+- 顯示的是量測值，不是主觀評語：每軌列出音符數、音域、最大同時發音數，以及「重新合成 vs 原 stem」的 chroma 相關係數，讓使用者自己判斷哪一軌轉得好。
+- 顯卡：轉譜和分軌一樣，顯存剩 1.5 GB 以上用 GPU，生成進行中改用 CPU。
+
+步驟（每步一個 branch 與 PR）：
+
+| | 內容 | 驗收 |
+|---|---|---|
+| E7-0 | 在 MSI 實測：同一首 120 秒曲子的 htdemucs 4 軌與 htdemucs_6s 6 軌，各轉譜器的時間、VRAM、CPU 時間、音符數，並聽重新合成的結果 | 數字寫進這份計畫；決定預設轉譜器 |
+| E7a | 端到端：轉譜外掛安裝、worker（basic-pitch 全部 pitched stem ＋ ADTOF 鼓）、「轉成 MIDI」開新混音 | 4 軌 stem 轉成 4 條 MIDI 軌、可在鋼琴捲簾編輯並試聽 |
+| E7b | 專門模型：Transkun 鋼琴、SOME 人聲；分軌可選 htdemucs_6s | 每個 stem 可改用哪個轉譜器 |
+| E7c | 整理與比較：對齊格線強度、最短音長、力度範圍；每軌量測值；多軌 .mid 匯出（Type 1，每 stem 一軌） | 匯出的 .mid 在其他 DAW 開起來軌道、樂器、速度正確 |
+| E7d | （E6g 之後）細分軌接上轉譜；同一 stem 可比較多個轉譜器的結果 | 依 E6g 進度再定 |
