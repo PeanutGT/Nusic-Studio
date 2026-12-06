@@ -23,6 +23,14 @@
 
 🚧 開發中、🛠 已合併待 Peanut 實測、✅ 驗收通過。驗收條件沿用 NutsSkills `skills/music-studio/progress.md` 的「App 路線」，之後進度只記在這裡。E 系列（剪輯與混音）的範圍、順序與待決事項見 [docs/editing-mixing-plan.md](docs/editing-mixing-plan.md)。
 
+## 範例
+
+用 Nusic Studio 產生的曲子（風格「lo-fi」，約 4 分 8 秒，未再後製）：
+
+- [▶ 試聽 lo-fi-chill_v2.mp3](https://github.com/PeanutGT/Nusic-Studio/raw/main/docs/samples/lo-fi-chill_v2.mp3)（瀏覽器會直接播放；檔案在 [docs/samples/](docs/samples/)）
+
+送給 ACE-Step 的 caption：`lo-fi hip hop, instrumental, Rhodes piano, minor seventh and ninth chords, low drone, calm, soothing, peaceful, nostalgic, warm, sentimental, melancholic, wistful, bittersweet`
+
 ## 安裝
 
 1. 到 [Releases](https://github.com/PeanutGT/Nusic-Studio/releases/latest) 下載 `Nusic Studio_<版本>_x64-setup.exe` 執行。沒有程式碼簽章，第一次安裝 SmartScreen 會警告，按「其他資訊 → 仍要執行」。裝在目前使用者底下，不需要系統管理員權限。
