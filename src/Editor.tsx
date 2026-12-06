@@ -8,6 +8,7 @@ import MasterPanel, { useMaster } from "./Master";
 import { fmtTime, opText } from "./editText";
 import { fmtHz, hzAt, levelAt, SPEC_TICKS, specImage, yOf, type SpecImage } from "./Spectrogram";
 import Stems from "./Stems";
+import Transcribe from "./Transcribe";
 import EffectsEditor from "./Effects";
 import PluginChain from "./Plugins";
 import ToneEditor from "./Tone";
@@ -765,6 +766,13 @@ export default function Editor({
           <h4>{t.stems.title}</h4>
         </summary>
         <Stems take={take} variant={variant} ops={ops} disabled={!ready} onDone={onTakesChanged} />
+      </details>
+
+      <details className="tone-section">
+        <summary>
+          <h4>{t.midiOut.title}</h4>
+        </summary>
+        <Transcribe take={take} disabled={!ready} />
       </details>
 
       <details className="tone-section">

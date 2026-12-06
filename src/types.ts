@@ -229,6 +229,18 @@ export type StemsStatus = {
   log: string[];
 };
 
+/** Audio to MIDI (E7): the add-on job's status, with what the transcription measured. */
+export type TranscribeStatus = StemsStatus & {
+  mix_id?: string | null;
+  report?: {
+    tempo: { bpm: number; beats_per_bar: number; offset: number };
+    parts: { stem: string; model: string; notes: number; low: number | null; high: number | null; max_polyphony: number; level_db: number | null }[];
+    skipped: { stem: string; level_db: number }[];
+    gate_db: number;
+    elapsed_s: number | null;
+  } | null;
+};
+
 /** EQ (milestone E4): low cut, low shelf, middle bell, high shelf, high cut. Cuts at 0 Hz are off. */
 /** Built-in effects (E6c). Each effect is optional; delay and reverb add to the dry signal. */
 export type Compressor = { threshold_db: number; ratio: number; attack_ms: number; release_ms: number; knee_db: number; makeup_db: number };

@@ -55,7 +55,7 @@ pub struct Clip {
     pub fade_out: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Track {
     #[serde(default)]
     pub name: String,

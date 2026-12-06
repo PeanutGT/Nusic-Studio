@@ -2,6 +2,7 @@
 //! layered config and the knob catalog, style / mood / workflow / lexicon libraries,
 //! planning and captions, the job queue and the take library, post-processing and QC.
 
+pub mod addon;
 pub mod aiedit;
 pub mod api;
 pub mod catalog;
@@ -21,4 +22,5 @@ pub mod record;
 pub mod soundfont;
 pub mod stems;
 pub mod takes;
+pub mod transcribe;
 pub mod versions;

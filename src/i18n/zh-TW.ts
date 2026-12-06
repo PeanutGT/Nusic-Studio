@@ -242,6 +242,22 @@ export const zhTW = {
     names: { drums: "鼓", bass: "貝斯", other: "其他", vocals: "人聲" } as Record<string, string>,
     from: (title: string, v: number) => `分軌自 ${title} 版本 ${v}`,
   },
+  midiOut: {
+    title: "轉成 MIDI",
+    needStems: "先用上面的「分軌」把這首分成鼓、貝斯、其他、人聲，再打開分軌產生的新作品轉成 MIDI。",
+    notInstalled: "轉譜需要外掛（nnAudio，約 0.2 MB），裝在引擎資料夾，沿用 ACE-Step 的 PyTorch；模型第一次使用時下載（basic-pitch 75 KB、ADTOF 3.6 MB）。",
+    install: "安裝轉譜外掛",
+    start: (n: number) => `把 ${n} 軌轉成 MIDI`,
+    phase: { preparing: "準備", measuring: "量測各軌音量", loading_model: "載入模型", transcribing: "轉譜中", writing: "建立混音", installing: "安裝中" } as Record<string, string>,
+    done: (secs: number | null, device: string | null, bpm: number, perBar: number) =>
+      `完成${secs == null ? "" : `，${secs.toFixed(1)} 秒`}${device ? `（${device.toUpperCase()}）` : ""}。速度 ${bpm} BPM、每小節 ${perBar} 拍。已在混音分頁建立新混音：每個分軌一條 MIDI 軌，原音放在後面的靜音軌可對照。`,
+    cols: { stem: "分軌", level: "音量 dBFS", model: "轉譜器", notes: "音符數", range: "音域", poly: "最多同時發音" },
+    skipped: (gate: number, list: string) => `未轉譜（音量低於 ${gate} dBFS）：${list}`,
+    drumKeys: (lo: number, hi: number) => `GM 鼓 ${lo}–${hi}`,
+    failed: "轉譜失敗：",
+    busyOther: "另一首正在轉譜或安裝中。",
+    hint: "鼓用 ADTOF（大鼓、小鼓、筒鼓、腳踏鈸、銅鈸），其他分軌用 basic-pitch（貝斯限 E1–G4）。音量（每 0.4 秒 RMS 的第 95 百分位）低於 -45 dBFS 的分軌不轉譜。時間換成拍子用分軌來源偵測到的速度（偵測不到時用生成設定的 BPM），第一小節從偵測到的第一拍開始。RTX 3050 4GB 實測（120 秒，鼓＋貝斯＋其他三軌，含載入）：GPU 6.8 秒、顯存多用約 0.45 GB；CPU 19.6 秒。音符可在混音的鋼琴捲簾修改，或匯出 .mid。",
+  },
   fx: {
     title: "效果（壓縮、延遲、殘響）",
     off: "關",
