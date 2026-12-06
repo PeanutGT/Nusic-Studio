@@ -18,6 +18,8 @@ import {
   type MixTrack,
   type MixView,
   type Take,
+  type MixTempo,
+  type Musical,
   type TonePreset,
   type VersionInfo,
 } from "./types";
@@ -27,7 +29,8 @@ const TRACK_DB: [number, number] = [-60, 12];
 const CLIP_DB: [number, number] = [-60, 24];
 /** Clip moves snap to this many seconds. */
 const SNAP = 0.05;
-const snap = (s: number) => Math.max(0, Math.round(s / SNAP) * SNAP);
+const snapFine = (s: number) => Math.max(0, Math.round(s / SNAP) * SNAP);
+const METERS = [2, 3, 4, 5, 6, 7, 12];
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 
 const newTrack = (n: number): MixTrack => ({ name: t.mix.defaultTrack(n), gain_db: 0, pan: 0, mute: false, solo: false, clips: [] });
@@ -184,6 +187,23 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
   const span = useRef(30);
 
   const mix = hist ? hist.stack[hist.at] : null;
+  // ---- tempo, grid, loop (E6b) ----
+  const [showGrid, setShowGrid] = useState(true);
+  const [snapBeat, setSnapBeat] = useState(true);
+  const [click, setClick] = useState(false);
+  const [detecting, setDetecting] = useState(false);
+  const [loopDraft, setLoopDraft] = useState<[number, number] | null>(null);
+  const rulerDrag = useRef<{ x0: number; s0: number; moved: boolean } | null>(null);
+  const tempo = mix?.tempo ?? null;
+  const beatLen = tempo ? 60 / tempo.bpm : 0;
+  const loopRange = loopDraft ?? mix?.loop ?? null;
+  /** Snap a time to the nearest beat (when a tempo is set and snapping is on), else to 0.05 s. */
+  const snap = (s: number) => {
+    if (!tempo || !snapBeat) return snapFine(s);
+    let v = tempo.offset + Math.round((s - tempo.offset) / beatLen) * beatLen;
+    while (v < 0) v += beatLen;
+    return Math.round(v * 1000) / 1000;
+  };
   const takeById = useMemo(() => new Map(takes.map((tk) => [tk.id, tk])), [takes]);
 
   const refreshList = useCallback(() => {
@@ -286,7 +306,7 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
           await invoke("mix_save", { mix });
           if (n === req.current) setView(null);
         } else {
-          const v = await invoke<MixView>("mix_render", { mix });
+          const v = await invoke<MixView>("mix_render", { mix, click: click && !!mix.tempo });
           if (n === req.current) {
             setView({ mix, view: v });
             setErr("");
@@ -299,7 +319,7 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
       }
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [mix]);
+  }, [mix, click]); // eslint-disable-line react-hooks/exhaustive-deps
   // Keep the project list's names fresh.
   const mixName = mix?.name;
   useEffect(() => {
@@ -351,23 +371,60 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
     at.current = v;
     setPos(v);
   };
+  const loopSet = mix?.loop ?? null;
   const toggle = () => {
     const a = audio.current;
     if (!a) return;
-    if (a.paused) a.play().catch((e) => setErr(errorText(e)));
-    else a.pause();
+    if (a.paused) {
+      // with a loop region, play starts inside it
+      if (loopSet && (a.currentTime < loopSet[0] || a.currentTime >= loopSet[1])) a.currentTime = loopSet[0];
+      a.play().catch((e) => setErr(errorText(e)));
+    } else a.pause();
   };
   useEffect(() => {
     if (!playing) return;
     let raf = 0;
     const tick = () => {
       const a = audio.current;
-      if (a && !resume.current) setPos((at.current = a.currentTime));
+      if (a && !resume.current) {
+        if (loopSet && a.currentTime >= Math.min(loopSet[1], a.duration || Infinity) - 0.01 && a.currentTime >= loopSet[0]) a.currentTime = loopSet[0];
+        setPos((at.current = a.currentTime));
+      }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [playing]);
+  }, [playing, loopSet?.[0], loopSet?.[1]]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Tempo from the selected clip (or the earliest one): its detected BPM, first beat = a bar start. */
+  const detectTempo = async () => {
+    if (!mix) return;
+    const all = mix.tracks.flatMap((tr, ti) => tr.clips.map((c, ci) => ({ c, ti, ci })));
+    const pickd = (selClip && all.find((x) => x.ti === selClip.track && x.ci === selClip.clip)) || [...all].sort((a, b) => a.c.start - b.c.start)[0];
+    if (!pickd) return;
+    setDetecting(true);
+    try {
+      const m = await invoke<Musical>("music_analyze", { id: pickd.c.take, variant: pickd.c.variant, ops: null });
+      if (!m.bpm) {
+        setErr(t.mix.tempo.noBpm);
+        return;
+      }
+      const bpm = Math.round(m.bpm * 10) / 10;
+      const beats = tempo?.beats_per_bar ?? 4;
+      const bar = (60 / bpm) * beats;
+      const first = m.beats.find((b) => b >= pickd.c.offset) ?? m.beats[0] ?? 0;
+      const at0 = pickd.c.start + (first - pickd.c.offset);
+      const offset = Math.round((((at0 % bar) + bar) % bar) * 1000) / 1000;
+      change((x) => ({ ...x, tempo: { bpm, beats_per_bar: beats, offset } }));
+      setErr("");
+    } catch (e) {
+      setErr(errorText(e));
+    } finally {
+      setDetecting(false);
+    }
+  };
+  const setTempo = (patch: Partial<MixTempo> | null) =>
+    change((m) => ({ ...m, tempo: patch === null ? null : { ...(m.tempo ?? { bpm: 120, beats_per_bar: 4, offset: 0 }), ...patch } }));
   const onLoaded = () => {
     const a = audio.current;
     const r = resume.current;
@@ -567,6 +624,32 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
   // ruler ticks at least ~64 px apart
   const tick = [5, 10, 15, 30, 60, 120, 300].find((st) => st * pps >= 64) ?? 600;
   const ruler = Array.from({ length: Math.floor(span.current / tick) + 1 }, (_, i) => i * tick);
+  // with a tempo the ruler counts bars (bar 1 starts at the offset), labels at least ~40 px apart
+  const barLen = beatLen * (tempo?.beats_per_bar ?? 4);
+  const barStep = tempo ? ([1, 2, 4, 8, 16, 32, 64].find((n) => n * barLen * pps >= 40) ?? 128) : 1;
+  const bars = tempo
+    ? Array.from({ length: Math.floor((span.current - tempo.offset) / (barLen * barStep)) + 1 }, (_, i) => ({ n: i * barStep + 1, s: tempo.offset + i * barStep * barLen }))
+    : [];
+  const gridStyle = (() => {
+    if (!tempo || !showGrid) return undefined;
+    const beatPx = beatLen * pps;
+    const barPx = barLen * pps;
+    const layers = ["linear-gradient(to right, var(--grid-bar) 1px, transparent 1px)"];
+    const sizes = [`${barPx}px 100%`];
+    const at = [`${(tempo.offset * pps) % barPx}px 0`];
+    if (beatPx >= 8) {
+      layers.push("linear-gradient(to right, var(--grid-beat) 1px, transparent 1px)");
+      sizes.push(`${beatPx}px 100%`);
+      at.push(`${(tempo.offset * pps) % beatPx}px 0`);
+    }
+    return { backgroundImage: layers.join(","), backgroundSize: sizes.join(","), backgroundPosition: at.join(","), backgroundRepeat: "repeat-x" };
+  })();
+  const loopShade = (cls: string) =>
+    loopRange && <span className={cls} style={{ left: loopRange[0] * pps, width: Math.max(1, (loopRange[1] - loopRange[0]) * pps) }} />;
+  const rulerSec = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return Math.max(0, (e.clientX - r.left) / pps);
+  };
 
   return (
     <section className="mixer">
@@ -637,6 +720,71 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
               </button>
               {busy && <span className="muted small-text">{t.mix.rendering}</span>}
             </div>
+            <div className="row tempo-row small-text">
+              {tempo ? (
+                <>
+                  <span className="field">
+                    <label htmlFor="mx-bpm">{t.mix.tempo.bpm}</label>
+                    <Num id="mx-bpm" value={tempo.bpm} min={20} max={300} step={0.1} onCommit={(bpm) => setTempo({ bpm })} />
+                    BPM
+                  </span>
+                  <span className="field">
+                    <label htmlFor="mx-meter">{t.mix.tempo.meter}</label>
+                    <select id="mx-meter" value={tempo.beats_per_bar} onChange={(e) => setTempo({ beats_per_bar: Number(e.target.value) })}>
+                      {METERS.map((n) => (
+                        <option key={n} value={n}>
+                          {n}/4
+                        </option>
+                      ))}
+                    </select>
+                  </span>
+                  <span className="field">
+                    <label htmlFor="mx-off">{t.mix.tempo.offset}</label>
+                    <Num id="mx-off" value={tempo.offset} min={0} step={0.01} onCommit={(offset) => setTempo({ offset })} />
+                    {t.secUnit}
+                  </span>
+                  <label className="check">
+                    <input type="checkbox" checked={showGrid} onChange={(e) => setShowGrid(e.target.checked)} />
+                    {t.mix.tempo.grid}
+                  </label>
+                  <label className="check">
+                    <input type="checkbox" checked={snapBeat} onChange={(e) => setSnapBeat(e.target.checked)} />
+                    {t.mix.tempo.snap}
+                  </label>
+                  <label className="check" title={t.mix.tempo.clickHint}>
+                    <input type="checkbox" checked={click} onChange={(e) => setClick(e.target.checked)} />
+                    {t.mix.tempo.click}
+                  </label>
+                </>
+              ) : (
+                <button
+                  onClick={() => {
+                    const first = [...mix.tracks.flatMap((tr) => tr.clips)].sort((a, b) => a.start - b.start)[0];
+                    setTempo({ bpm: (first && takeById.get(first.take)?.bpm) || 120, beats_per_bar: 4, offset: 0 });
+                  }}
+                >
+                  {t.mix.tempo.set}
+                </button>
+              )}
+              <button onClick={detectTempo} disabled={detecting || !hasClips(mix)} title={t.mix.tempo.detectHint}>
+                {detecting ? t.mix.tempo.detecting : t.mix.tempo.detect}
+              </button>
+              {tempo && (
+                <button className="link" onClick={() => setTempo(null)}>
+                  {t.mix.tempo.remove}
+                </button>
+              )}
+              {mix.loop ? (
+                <span className="mono">
+                  {t.mix.tempo.loop(fmtTime(mix.loop[0]), fmtTime(mix.loop[1]))}{" "}
+                  <button className="link" onClick={() => change((m) => ({ ...m, loop: null }))}>
+                    {t.mix.tempo.clearLoop}
+                  </button>
+                </span>
+              ) : (
+                <span className="muted">{t.mix.tempo.loopHint}</span>
+              )}
+            </div>
             {v && (
               <div className="chips small-text">
                 {v.peak_db > 0 ? <span className="chip warn">{t.clipWarn(v.peak_db)}</span> : <span className="muted">{t.samplePeak(v.peak_db)}</span>}
@@ -663,16 +811,44 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
                 <div className="track-head" />
                 <div
                   className="lane ruler"
+                  aria-label={t.mix.tempo.rulerLabel}
                   onPointerDown={(e) => {
-                    const r = e.currentTarget.getBoundingClientRect();
-                    seek((e.clientX - r.left) / pps);
+                    if (e.button !== 0) return;
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    rulerDrag.current = { x0: e.clientX, s0: rulerSec(e), moved: false };
+                  }}
+                  onPointerMove={(e) => {
+                    const d = rulerDrag.current;
+                    if (!d || (!d.moved && Math.abs(e.clientX - d.x0) < 4)) return;
+                    d.moved = true;
+                    const [a, b] = [snap(d.s0), snap(rulerSec(e))];
+                    setLoopDraft([Math.min(a, b), Math.max(a, b)]);
+                  }}
+                  onPointerUp={(e) => {
+                    const d = rulerDrag.current;
+                    rulerDrag.current = null;
+                    if (!d) return;
+                    if (!d.moved) seek(rulerSec(e));
+                    else if (loopDraft && loopDraft[1] - loopDraft[0] >= 0.1) change((m) => ({ ...m, loop: loopDraft }));
+                    setLoopDraft(null);
+                  }}
+                  onPointerCancel={() => {
+                    rulerDrag.current = null;
+                    setLoopDraft(null);
                   }}
                 >
-                  {ruler.map((s) => (
-                    <span key={s} className="tick small-text mono" style={{ left: s * pps }}>
-                      {fmtTime(s).replace(/\.0$/, "")}
-                    </span>
-                  ))}
+                  {loopShade("loop-region on-ruler")}
+                  {tempo
+                    ? bars.map((b) => (
+                        <span key={b.n} className="tick bar-tick small-text mono" style={{ left: b.s * pps }}>
+                          {t.mix.tempo.bar(b.n)}
+                        </span>
+                      ))
+                    : ruler.map((s) => (
+                        <span key={s} className="tick small-text mono" style={{ left: s * pps }}>
+                          {fmtTime(s).replace(/\.0$/, "")}
+                        </span>
+                      ))}
                   {v && <span className="mix-end" style={{ left: v.duration * pps }} />}
                   <span className="playhead" style={{ left: pos * pps }} />
                 </div>
@@ -765,6 +941,7 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
                   <div
                     className={`lane${drag && ((drag.kind === "lib" && drag.moved) || (drag.kind === "clip" && drag.moved)) ? " droppable" : ""}${drag?.kind === "clip" && drag.moved && drag.over === ti ? " over" : ""}`}
                     data-lane={ti}
+                    style={gridStyle}
                     aria-label={t.mix.laneLabel(tr.name)}
                     onPointerDown={(e) => {
                       if (e.button !== 0) return;
@@ -774,6 +951,7 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
                       seek((e.clientX - r.left) / pps);
                     }}
                   >
+                    {loopShade("loop-region")}
                     {tr.clips.map((c, ci) => {
                       const moving = drag?.kind === "clip" && drag.moved && drag.ref.track === ti && drag.ref.clip === ci;
                       const start = moving ? drag.start : c.start;

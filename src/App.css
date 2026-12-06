@@ -1102,6 +1102,31 @@ button.ms.on {
   color: var(--muted);
   line-height: 1;
 }
+.tracks {
+  --grid-bar: color-mix(in srgb, var(--fg) 18%, transparent);
+  --grid-beat: color-mix(in srgb, var(--fg) 7%, transparent);
+}
+.tick.bar-tick {
+  border-left-color: color-mix(in srgb, var(--fg) 40%, transparent);
+}
+.loop-region {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  pointer-events: none;
+}
+.loop-region.on-ruler {
+  background: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+.tempo-row {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin: 2px 0 6px;
+}
+.tempo-row input[type="number"] {
+  width: 5.5em;
+}
 .mix-end {
   position: absolute;
   top: 0;

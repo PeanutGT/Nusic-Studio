@@ -18,6 +18,7 @@ use super::post::audio::{self, Audio, Tags};
 use super::post::automation::{self, Point};
 use super::post::effects::{self, Effects};
 use super::post::eq::{self, EqSettings};
+use super::post::metronome;
 use super::post::ops::{self, MasterStats};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -85,6 +86,24 @@ pub struct MixMaster {
     pub style: Option<String>,
 }
 
+/// Tempo and meter of a mix (E6b): drives the bar/beat ruler, snapping and the metronome.
+/// `offset` is where a bar starts (seconds); bars repeat from there both ways.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Tempo {
+    pub bpm: f64,
+    #[serde(default = "four")]
+    pub beats_per_bar: u32,
+    #[serde(default)]
+    pub offset: f64,
+}
+
+fn four() -> u32 {
+    4
+}
+
+pub const BPM_RANGE: (f64, f64) = (20.0, 300.0);
+pub const BEATS_PER_BAR_MAX: u32 = 16;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Mix {
     #[serde(default)]
@@ -95,6 +114,11 @@ pub struct Mix {
     pub tracks: Vec<Track>,
     #[serde(default)]
     pub master: Option<MixMaster>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo: Option<Tempo>,
+    /// Loop region of the player, seconds on the timeline (E6b). Playback only.
+    #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub loop_range: Option<[f64; 2]>,
 }
 
 fn finite_in(x: f64, lo: f64, hi: f64) -> bool {
@@ -104,6 +128,22 @@ fn finite_in(x: f64, lo: f64, hi: f64) -> bool {
 pub fn validate(m: &Mix) -> Result<(), String> {
     if m.tracks.len() > MAX_TRACKS {
         return Err(format!("too many tracks ({}, at most {MAX_TRACKS})", m.tracks.len()));
+    }
+    if let Some(t) = &m.tempo {
+        if !finite_in(t.bpm, BPM_RANGE.0, BPM_RANGE.1) {
+            return Err(format!("tempo {} BPM is outside {}..{} BPM", t.bpm, BPM_RANGE.0, BPM_RANGE.1));
+        }
+        if t.beats_per_bar == 0 || t.beats_per_bar > BEATS_PER_BAR_MAX {
+            return Err(format!("{} beats per bar is outside 1..{BEATS_PER_BAR_MAX}", t.beats_per_bar));
+        }
+        if !finite_in(t.offset, 0.0, MAX_SECONDS) {
+            return Err(format!("bad tempo offset {}", t.offset));
+        }
+    }
+    if let Some([a, b]) = m.loop_range {
+        if !(finite_in(a, 0.0, MAX_SECONDS) && finite_in(b, 0.0, MAX_SECONDS) && b > a) {
+            return Err(format!("bad loop region {a}..{b}"));
+        }
     }
     for (ti, t) in m.tracks.iter().enumerate() {
         let n = ti + 1;
@@ -417,14 +457,22 @@ pub fn missing(m: &Mix, srcs: &Sources) -> Vec<String> {
     out
 }
 
-/// Render the mix, measure it and write the preview WAV.
-pub fn mix_view(m: &Mix, srcs: &Sources, cfg: &Value, preview: (&Path, &str, u64)) -> Result<MixView, String> {
+/// Render the mix, measure it and write the preview WAV. With `click`, the preview (only) gets
+/// the metronome of the mix's tempo, added after the measurements.
+pub fn mix_view(m: &Mix, srcs: &Sources, cfg: &Value, preview: (&Path, &str, u64), click: bool) -> Result<MixView, String> {
     let (out, master) = render_mix(m, srcs, cfg)?;
     let sr = out.sr;
     let (dir, key, rev) = preview;
     let (loud, written) = std::thread::scope(|s| {
         let loud = s.spawn(|| analyze::loudness(&out));
-        let written = edit::write_preview(&out, dir, key, rev);
+        let written = match m.tempo.as_ref().filter(|_| click) {
+            Some(t) => {
+                let mut heard = out.clone();
+                metronome::add_clicks(&mut heard, t.bpm, t.beats_per_bar, t.offset);
+                edit::write_preview(&heard, dir, key, rev)
+            }
+            None => edit::write_preview(&out, dir, key, rev),
+        };
         (loud.join().expect("loudness thread"), written)
     });
     let loud = loud.unwrap_or_default();
@@ -680,7 +728,7 @@ mod tests {
     }
 
     fn mix(tracks: Vec<Track>) -> Mix {
-        Mix { id: "m".into(), name: "m".into(), tracks, master: None }
+        Mix { id: "m".into(), name: "m".into(), tracks, master: None, tempo: None, loop_range: None }
     }
 
     fn srcs(items: &[(&str, Arc<Audio>)]) -> Sources {
@@ -891,6 +939,48 @@ mod tests {
         assert_eq!(written.len(), 72000);
         assert!(r["lufs"].as_f64().is_some());
         let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn tempo_and_loop_round_trip_and_are_checked() {
+        let ws = std::env::temp_dir().join(format!("nusic-mixtempo-{}", std::process::id()));
+        let mut m = mix(vec![track(vec![clip("a", 0.0)])]);
+        m.tempo = Some(Tempo { bpm: 92.5, beats_per_bar: 3, offset: 0.4 });
+        m.loop_range = Some([2.0, 6.0]);
+        let saved = save(&ws, &m).unwrap();
+        assert_eq!(load(&ws, &saved.id).unwrap(), saved);
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(mixes_dir(&ws).join(format!("{}.json", saved.id))).unwrap()).unwrap();
+        assert_eq!(raw["loop"], json!([2.0, 6.0]));
+        // an older mix file without them still reads
+        let old: Mix = serde_json::from_value(json!({"id": "x", "tracks": []})).unwrap();
+        assert_eq!((old.tempo, old.loop_range), (None, None));
+        let t: Tempo = serde_json::from_value(json!({"bpm": 120})).unwrap();
+        assert_eq!((t.beats_per_bar, t.offset), (4, 0.0));
+        for bad in [Tempo { bpm: 5.0, beats_per_bar: 4, offset: 0.0 }, Tempo { bpm: 120.0, beats_per_bar: 0, offset: 0.0 }, Tempo { bpm: 120.0, beats_per_bar: 4, offset: f64::NAN }] {
+            let mut b = mix(vec![]);
+            b.tempo = Some(bad);
+            assert!(validate(&b).is_err());
+        }
+        let mut b = mix(vec![]);
+        b.loop_range = Some([3.0, 3.0]);
+        assert!(validate(&b).is_err());
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn the_metronome_is_in_the_preview_only() {
+        let dir = std::env::temp_dir().join(format!("nusic-mixclick-{}", std::process::id()));
+        let s = srcs(&[("a", Arc::new(Audio { sr: 48000, frames: vec![[0.0, 0.0]; 96000] }))]);
+        let mut m = mix(vec![track(vec![clip("a", 0.0)])]);
+        m.tempo = Some(Tempo { bpm: 120.0, beats_per_bar: 4, offset: 0.0 });
+        let cfg = json!({});
+        let plain = mix_view(&m, &s, &cfg, (&dir, "k", 1), false).unwrap();
+        let clicked = mix_view(&m, &s, &cfg, (&dir, "k", 2), true).unwrap();
+        let heard = audio::decode(Path::new(&clicked.preview)).unwrap();
+        assert!(heard.frames.iter().any(|f| f[0].abs() > 0.1), "the preview clicks");
+        assert_eq!((clicked.peak_db, clicked.lufs), (plain.peak_db, plain.lufs), "readouts are of the mix alone");
+        assert!(render_mix(&m, &s, &cfg).unwrap().0.frames.iter().all(|f| f[0] == 0.0), "export renders no click");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

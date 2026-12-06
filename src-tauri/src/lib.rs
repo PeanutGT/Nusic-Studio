@@ -237,12 +237,15 @@ async fn edit_render(state: State<'_, AppState>, id: String, variant: i64, ops: 
     edit_view(&state, &take, &id, variant, ops, true).await
 }
 
-/// Tempo, beat grid and key of one variant as edited (milestone E5). Runs beside the editor's
+/// Tempo, beat grid and key of one variant as edited (milestone E5), with the given edit list
+/// or, when none is given, its saved one. Runs beside the editor's
 /// render so opening a take is not slowed down.
 #[tauri::command]
-async fn music_analyze(state: State<'_, AppState>, id: String, variant: i64, ops: Vec<studio::edit::EditOp>) -> Result<studio::post::musical::Musical, EngineError> {
+async fn music_analyze(state: State<'_, AppState>, id: String, variant: i64, ops: Option<Vec<studio::edit::EditOp>>) -> Result<studio::post::musical::Musical, EngineError> {
     let take = state.library()?.get(&id).ok_or_else(|| err(format!("unknown take '{id}'")))?;
     let src = variant_path(&take, variant)?;
+    // no list given (the mixer, E6b): the variant's saved edits, as its clips play it
+    let ops = ops.unwrap_or_else(|| studio::edit::load_ops(Path::new(take["dir"].as_str().unwrap_or("")), variant));
     let cache = state.edit_cache.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let audio = cache.decode(&src)?;
@@ -472,7 +475,7 @@ fn stems_cancel(state: State<AppState>) {
 
 /// Save the mix, render it (master included), measure it and write a preview to play.
 #[tauri::command]
-async fn mix_render(state: State<'_, AppState>, mix: studio::mix::Mix) -> Result<studio::mix::MixView, EngineError> {
+async fn mix_render(state: State<'_, AppState>, mix: studio::mix::Mix, click: Option<bool>) -> Result<studio::mix::MixView, EngineError> {
     let ws = state.ws();
     let mix = studio::mix::save(&ws, &mix).map_err(|e| EngineError::new("mix", e, ""))?;
     let rev = state.edit_rev.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -480,7 +483,7 @@ async fn mix_render(state: State<'_, AppState>, mix: studio::mix::Mix) -> Result
     tauri::async_runtime::spawn_blocking(move || {
         let (cfg, _) = studio.config(&ws)?;
         let srcs = mix_sources(&lib, &cache, &mix)?;
-        studio::mix::mix_view(&mix, &srcs, &cfg, (&preview_dir, &format!("{}-mix", mix.id), rev))
+        studio::mix::mix_view(&mix, &srcs, &cfg, (&preview_dir, &format!("{}-mix", mix.id), rev), click.unwrap_or(false))
     })
     .await
     .map_err(|e| err(e.to_string()))?
