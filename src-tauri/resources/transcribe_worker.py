@@ -3,10 +3,12 @@ numpy, scipy and soundfile), with the transcription add-on folder (nnAudio) firs
 The models live in `resources/transcribe/` next to this file; their weights are downloaded into
 `--models` on first use and checked against a SHA-256.
 
-    <ace-python> transcribe_worker.py --stem drums=drums.flac --stem bass=bass.flac ...
-        --out DIR --models DIR [--device auto|cuda|cpu]
+    <ace-python> transcribe_worker.py --stem drums=drums.flac --model drums=adtof
+        --stem piano=piano.flac --model piano=transkun ... --out DIR --models DIR [--device auto|cuda|cpu]
 
-The drums stem goes to ADTOF, every other stem to basic-pitch (bass limited to its range).
+Models: adtof (drums), basic-pitch (any pitched stem; bass limited to its range), transkun (piano,
+the add-on's `transkun` package with its own weights). A stem without --model: adtof for drums,
+else basic-pitch.
 Writes DIR/<stem>.json: {stem, model, drums, notes: [{pitch, start, end, velocity}]} (seconds).
 Events on stdout, one JSON object per line:
     phase {name, pct}      name: loading_model | transcribing
@@ -73,17 +75,54 @@ def weights(models: Path, name: str) -> str:
     return str(path)
 
 
+def load_transkun(device: str):
+    """Transkun 2.0 from the add-on folder. Its modules import pretty_midi and mir_eval for MIDI
+    writing and evaluation only; empty stand-ins keep ACE-Step's environment free of them."""
+    import importlib.util
+    import types
+
+    for name in ("pretty_midi", "mir_eval"):
+        try:
+            __import__(name)
+        except ImportError:
+            sys.modules[name] = types.ModuleType(name)
+    import moduleconf
+    import torch
+
+    root = Path(importlib.util.find_spec("transkun").submodule_search_locations[0]) / "pretrained"
+    conf = moduleconf.parseFromFile(str(root / "2.0.conf"))
+    model = conf["Model"].module.TransKun(conf=conf["Model"].config)
+    ck = torch.load(str(root / "2.0.pt"), map_location="cpu")
+    model.load_state_dict(ck.get("best_state_dict", ck.get("state_dict")), strict=False)
+    return model.eval().to(device)
+
+
+def transkun_notes(model, path: str, device: str):
+    """Stereo at the model's rate → [(start_s, end_s, pitch, velocity)]; pedal events dropped."""
+    import torch
+
+    x = load_audio(path, int(model.fs), mono=False)
+    with torch.no_grad():
+        notes = model.transcribe(torch.from_numpy(x).to(device))
+    return [(float(n.start), float(n.end), int(n.pitch), int(n.velocity)) for n in notes if n.pitch > 0]
+
+
 def load_mono(path: str, sr: int):
+    return load_audio(path, sr, mono=True)
+
+
+def load_audio(path: str, sr: int, mono: bool):
     import numpy as np
     import soundfile as sf
     from scipy.signal import resample_poly
 
     x, file_sr = sf.read(path, dtype="float32", always_2d=True)
-    x = x.mean(axis=1)
+    if mono:
+        x = x.mean(axis=1)
     if file_sr != sr:
         g = math.gcd(int(file_sr), sr)
-        x = resample_poly(x, sr // g, int(file_sr) // g).astype(np.float32)
-    return x
+        x = resample_poly(x, sr // g, int(file_sr) // g, axis=0).astype(np.float32)
+    return np.ascontiguousarray(x)
 
 
 def velocity(amplitude: float) -> int:
@@ -93,12 +132,14 @@ def velocity(amplitude: float) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--stem", action="append", required=True, help="name=path")
+    ap.add_argument("--model", action="append", default=[], help="name=adtof|basic-pitch|transkun")
     ap.add_argument("--out", required=True)
     ap.add_argument("--models", required=True)
     ap.add_argument("--device", default="auto")
     a = ap.parse_args()
     t0 = time.time()
     stems = [tuple(s.split("=", 1)) for s in a.stem]
+    chosen = dict(m.split("=", 1) for m in a.model)
     try:
         import torch
         import basic_pitch
@@ -114,20 +155,24 @@ def main() -> int:
     try:
         for i, (name, path) in enumerate(stems):
             drums = name == "drums"
-            model = "adtof" if drums else "basic-pitch"
+            model = chosen.get(name) or ("adtof" if drums else "basic-pitch")
             if model not in loaded:
                 emit("phase", name="loading_model", pct=round(0.02 + 0.9 * i / len(stems), 3))
-                mod = adtof if drums else basic_pitch
-                loaded[model] = mod.load_model(weights(Path(a.models), model), device)
+                if model == "transkun":
+                    loaded[model] = load_transkun(device)
+                else:
+                    loaded[model] = {"adtof": adtof, "basic-pitch": basic_pitch}[model].load_model(weights(Path(a.models), model), device)
             emit("phase", name="transcribing", pct=round(0.05 + 0.9 * i / len(stems), 3))
-            if drums:
+            if model == "transkun":
+                notes = [{"pitch": p, "start": round(s, 4), "end": round(e, 4), "velocity": max(1, min(127, v))} for s, e, p, v in sorted(transkun_notes(loaded[model], path, device))]
+            elif drums:
                 hits = adtof.transcribe(loaded[model], load_mono(path, 44_100), device)
                 notes = [{"pitch": k, "start": round(t, 4), "end": round(t + 0.1, 4), "velocity": velocity(0.3 + 0.7 * act)} for t, k, act in hits]
             else:
                 lo, hi = RANGES.get(name, (None, None))
                 ev = basic_pitch.transcribe(loaded[model], load_mono(path, basic_pitch.AUDIO_SAMPLE_RATE), device, min_freq=lo, max_freq=hi)
                 notes = [{"pitch": p, "start": round(s, 4), "end": round(e, 4), "velocity": velocity(amp)} for s, e, p, amp in sorted(ev)]
-            (out / f"{name}.json").write_text(json.dumps({"stem": name, "model": model, "drums": drums, "notes": notes}), encoding="utf-8")
+            (out / f"{name}.json").write_text(json.dumps({"stem": name, "model": model, "drums": drums and model == "adtof", "notes": notes}), encoding="utf-8")
             files[name], models[name] = f"{name}.json", model
     except Exception as exc:  # noqa: BLE001
         msg = f"{exc.__class__.__name__}: {exc}"

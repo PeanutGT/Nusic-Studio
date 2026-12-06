@@ -232,6 +232,8 @@ export type StemsStatus = {
 /** Audio to MIDI (E7): the add-on job's status, with what the transcription measured. */
 export type TranscribeStatus = StemsStatus & {
   mix_id?: string | null;
+  /** Optional parts installed with the add-on: "transkun". */
+  features?: string[];
   report?: {
     tempo: { bpm: number; beats_per_bar: number; offset: number };
     parts: { stem: string; model: string; notes: number; low: number | null; high: number | null; max_polyphony: number; level_db: number | null }[];

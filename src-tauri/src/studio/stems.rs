@@ -6,8 +6,8 @@
 //! so the add-on is about 80 MB instead of a second 4 GB PyTorch.
 //! `resources/stems_worker.py` runs with ACE-Step's Python and that folder first on PYTHONPATH.
 //!
-//! A separation makes a new take whose four variants are the stems (drums, bass, other,
-//! vocals), so the editor, the mixer and the export work on them like on any take.
+//! A separation makes a new take whose variants are the stems (drums, bass, other, vocals, and
+//! with htdemucs_6s guitar and piano), so the editor, the mixer and the export work on them like on any take.
 //! Measured on an RTX 3050 4 GB laptop (120 s track, htdemucs): 20.7 s on the GPU with about
 //! 0.9 GB of VRAM, 52.7 s on the CPU.
 
@@ -25,8 +25,9 @@ use std::sync::Arc;
 /// What `install` puts in the add-on folder (all `--no-deps`; torch, numpy, einops, pyyaml, tqdm,
 /// safetensors and huggingface-hub come from ACE-Step's environment).
 pub const PACKAGES: [&str; 4] = ["demucs==4.1.0", "julius==0.2.8", "lameenc==1.9.0", "sphn==0.2.1"];
-pub const MODELS: [&str; 2] = ["htdemucs", "htdemucs_ft"];
-pub const STEMS: [&str; 4] = ["drums", "bass", "other", "vocals"];
+pub const MODELS: [&str; 3] = ["htdemucs", "htdemucs_ft", "htdemucs_6s"];
+/// In variant order; htdemucs_6s adds guitar and piano (taken out of "other").
+pub const STEMS: [&str; 6] = ["drums", "bass", "other", "vocals", "guitar", "piano"];
 
 pub use super::addon::{State, Status};
 

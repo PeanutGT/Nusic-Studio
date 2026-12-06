@@ -43,6 +43,9 @@ pub struct Status {
     pub error: Option<String>,
     /// Last lines the installer or worker printed, for the error view.
     pub log: Vec<String>,
+    /// Optional parts of the add-on that are installed (E7: "transkun").
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
     /// What the job measured, for the UI (E7: per-stem note counts and ranges).
     #[serde(skip_serializing_if = "Value::is_null")]
     pub report: Value,
