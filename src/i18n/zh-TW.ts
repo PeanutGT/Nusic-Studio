@@ -731,6 +731,7 @@ export const zhTW = {
     spawn_failed: "無法啟動 ACE-Step worker。",
     engine_crashed: "ACE-Step worker 異常結束。",
     oom: "顯存不足。",
+    timeout: "生成超過時間上限，已停止。",
     finalize: "後製失敗。",
     master: "母帶處理失敗。",
     mix: "混音失敗。",

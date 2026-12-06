@@ -335,6 +335,57 @@ def make_plan(req: dict, installed: list[str], total_gb: float | None, warnings:
     return p
 
 
+# --------------------------------------------------------------------------- generation time limit
+# ACE-Step runs the diffusion call (`service_generate`) in a thread and gives up after
+# `_DEFAULT_GENERATION_TIMEOUT` seconds, read once from ACESTEP_GENERATION_TIMEOUT (600 by default).
+# A 4 GB card with the DiT offloaded, a long track, a non-turbo model or several variants can need
+# longer than that without being stuck, so each job gets a limit scaled to its size.
+TIMEOUT_ENV = "ACESTEP_GENERATION_TIMEOUT"
+TIMEOUT_FLOOR_S = 600
+TIMEOUT_FIXED_S = 300        # model moves between CPU and GPU (DiT offload measured 30-67 s on MSI)
+TIMEOUT_PER_UNIT_S = 0.05    # per audio-second x step x variant: ~10x the 4 GB measurement (5.5 s for 120 s x 8 steps)
+TIMEOUT_CPU_S = 24 * 3600
+
+
+def generation_budget(plan: dict, batch: int, device: str) -> int:
+    """Seconds this job's diffusion call may take before it counts as stalled."""
+    if device == "cpu":
+        return TIMEOUT_CPU_S
+    duration = float(plan.get("duration") or 0) or 600.0  # audio tasks follow the source: assume a long one
+    units = duration * int(plan.get("inference_steps") or 8) * max(1, batch)
+    return max(TIMEOUT_FLOOR_S, int(TIMEOUT_FIXED_S + TIMEOUT_PER_UNIT_S * units))
+
+
+def apply_generation_timeout(seconds: int) -> int | None:
+    """Set ACE-Step's limit for the next call. Returns the limit in force, or None when this
+    ACE-Step version has none. A user-set ACESTEP_GENERATION_TIMEOUT always wins."""
+    mods = [m for name, m in list(sys.modules.items())
+            if name.startswith("acestep") and m is not None and hasattr(m, "_DEFAULT_GENERATION_TIMEOUT")]
+    if not mods:
+        return None
+    if os.environ.get(TIMEOUT_ENV, "").strip():
+        return int(getattr(mods[0], "_DEFAULT_GENERATION_TIMEOUT"))
+    for m in mods:
+        m._DEFAULT_GENERATION_TIMEOUT = int(seconds)
+    return int(seconds)
+
+
+def is_timeout(text: str) -> bool:
+    return "timed out after" in text.lower()
+
+
+def timeout_error(plan: dict, batch: int, limit: int | None, waited_s: float) -> JobError:
+    """ACE-Step left its diffusion thread running on the GPU: the app must restart this worker."""
+    return JobError(
+        "timeout",
+        f"the diffusion step was still running after {limit or TIMEOUT_FLOOR_S} s "
+        f"(job ran {waited_s:.0f} s; {float(plan.get('duration') or 0):.0f} s audio, "
+        f"{plan.get('inference_steps')} steps, {batch} variant(s), model {plan.get('dit_model')})",
+        f"The limit scales with duration x steps x variants; set {TIMEOUT_ENV} (seconds) to override it. "
+        "A run far slower than that usually means the GPU memory spilled into system RAM: "
+        "close other GPU apps, or use fewer variants or a shorter duration. The worker restarts for the next job.")
+
+
 # --------------------------------------------------------------------------- generate
 def generate(req: dict) -> dict:
     t0 = time.time()
@@ -355,16 +406,22 @@ def generate(req: dict) -> dict:
 
     seeds = [int(s) for s in req["seeds"]][: max(1, int(plan.get("batch_size", 1)))]
     attempt = 0
+    limit = None
     while True:
         attempt += 1
         try:
             SESSION.ensure_models(plan, ckpt)
+            limit = apply_generation_timeout(generation_budget(plan, len(seeds), SESSION.device))
             result = _run_once(req, plan, seeds)
             break
-        except JobError:
+        except JobError as exc:
+            if exc.code == "generate" and is_timeout(exc.message):
+                raise timeout_error(plan, len(seeds), limit, time.time() - t0) from exc
             raise
         except Exception as exc:  # noqa: BLE001
             log(traceback.format_exc())
+            if is_timeout(str(exc)):
+                raise timeout_error(plan, len(seeds), limit, time.time() - t0) from exc
             if is_oom(exc) and attempt == 1:
                 SESSION.unload()
                 plan["offload_to_cpu"] = plan["offload_dit_to_cpu"] = True
@@ -399,7 +456,7 @@ def generate(req: dict) -> dict:
                           "shift": float(plan.get("shift", 3.0)), "quantization": plan.get("quantization"),
                           "offload_to_cpu": bool(plan.get("offload_to_cpu")),
                           "offload_dit_to_cpu": bool(plan.get("offload_dit_to_cpu")),
-                          "batch_size": len(seeds), "vram_gb": total_gb, "cpu_decode": TRACKER.cpu_decode,
+                          "batch_size": len(seeds), "generation_timeout_s": limit, "vram_gb": total_gb, "cpu_decode": TRACKER.cpu_decode,
                           "ignored_settings": list(DROPPED)},
             "lm_metadata": extra.get("lm_metadata"), "time_costs": extra.get("time_costs"),
             "elapsed_s": round(time.time() - t0, 1)}
