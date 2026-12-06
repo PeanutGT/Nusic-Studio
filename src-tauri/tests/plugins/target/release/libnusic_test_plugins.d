@@ -1,1 +1,0 @@
-/home/user/Nusic-Studio/src-tauri/tests/plugins/target/release/libnusic_test_plugins.so: /home/user/Nusic-Studio/src-tauri/tests/plugins/src/lib.rs /home/user/Nusic-Studio/src-tauri/tests/plugins/src/vst3_plugin.rs
