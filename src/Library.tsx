@@ -176,6 +176,7 @@ export default function Library({
                 </span>
               )}
               {k.task?.type === "stems" && <span className="chip small-text ai-source">{t.stems.from(k.task.source.title, k.task.source.variant)}</span>}
+              {k.task?.type === "record" && <span className="chip small-text ai-source">{t.rec.from(k.task.device)}</span>}
             </div>
             <code className="small-text">{k.dir}</code>
             <ul className="variants small-text">

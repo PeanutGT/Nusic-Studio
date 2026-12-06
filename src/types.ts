@@ -168,8 +168,8 @@ export type Take = {
   picked: number | null;
   /** Caption sent to ACE-Step. */
   caption?: string | null;
-  /** Set when the take was made from another one (E5: AI edit or stems). */
-  task?: AiTask | null;
+  /** Set when the take was made from another one (E5: AI edit or stems) or recorded (E6e). */
+  task?: AiTask | RecordTask | null;
 };
 
 /** What a take was made from (E5): repaint of a range, cover of a variant, or its stems. */
@@ -182,6 +182,9 @@ export type AiTask = {
   model?: string;
   device?: string;
 };
+
+/** A take recorded from an input device (E6e). */
+export type RecordTask = { type: "record"; device: string; device_sample_rate: number };
 
 /** One non-destructive edit. Times are seconds on the timeline as it is when the op runs. */
 export type EditOp =
@@ -340,4 +343,29 @@ export function errorText(e: unknown): string {
     return [t.errors[err.code] ?? "", err.message].filter(Boolean).join(" ");
   }
   return String(e);
+}
+
+/** Recording (E6e): an input device of the system's audio host. */
+export interface RecDevice {
+  id: string;
+  name: string;
+  default: boolean;
+}
+export type RecChannels = "stereo" | "first" | "second";
+export interface RecStatus {
+  recording: boolean;
+  seconds: number;
+  peak_db: number | null;
+  full: boolean;
+  device: string;
+  sample_rate: number;
+  overdub: boolean;
+  error: string | null;
+}
+/** A kept recording: a new take, and where it belongs on the mix timeline. */
+export interface Recorded {
+  take_id: string;
+  variant: number;
+  seconds: number;
+  start: number;
 }

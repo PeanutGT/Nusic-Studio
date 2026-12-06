@@ -200,7 +200,7 @@ export default function App() {
         ) : view === "create" ? (
           <Create overview={overview} />
         ) : view === "mix" ? (
-          <Mixer takes={takes} presets={overview.loudness_presets} tones={overview.tone_presets ?? []} />
+          <Mixer takes={takes} presets={overview.loudness_presets} tones={overview.tone_presets ?? []} onTakesChanged={loadTakes} />
         ) : (
           <Library
             takes={takes}

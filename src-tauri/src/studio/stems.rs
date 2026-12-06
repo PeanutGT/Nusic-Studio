@@ -248,7 +248,7 @@ impl Stems {
     }
 }
 
-fn new_take_dir(root: &Path, title: &str) -> Result<PathBuf, String> {
+pub(crate) fn new_take_dir(root: &Path, title: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
     let base = format!("{}-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"), pipeline::slugify(title, 40));
     let (mut dir, mut n) = (root.join(&base), 2);
