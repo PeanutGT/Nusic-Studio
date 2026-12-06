@@ -16,6 +16,7 @@ use super::pipeline::slugify;
 use super::post::analyze;
 use super::post::audio::{self, Audio, Tags};
 use super::post::automation::{self, Point};
+use super::post::effects::{self, Effects};
 use super::post::eq::{self, EqSettings};
 use super::post::metronome;
 use super::midi::{self, MidiPart};
@@ -70,6 +71,9 @@ pub struct Track {
     /// Tone of the whole track, before its gain and balance (E4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eq: Option<EqSettings>,
+    /// Built-in effects after the EQ (E6c).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fx: Option<Effects>,
     /// A MIDI track (E6d) plays these notes through a SoundFont instead of clips.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi: Option<MidiPart>,
@@ -160,6 +164,9 @@ pub fn validate(m: &Mix) -> Result<(), String> {
         }
         if let Some(e) = &t.eq {
             e.validate().map_err(|e| format!("track {n}: {e}"))?;
+        }
+        if let Some(f) = &t.fx {
+            f.validate().map_err(|e| format!("track {n}: {e}"))?;
         }
         if !t.automation.is_empty() {
             automation::validate(&t.automation).map_err(|e| format!("track {n}: {e}"))?;
@@ -326,8 +333,9 @@ pub fn add_track(out: &mut [[f32; 2]], ti: usize, t: &Track, srcs: &Sources, sr:
     let (bl, br) = balance(t.pan);
     let tg = db(t.gain_db);
     let eq = t.eq.as_ref().filter(|e| e.is_active());
+    let fx = t.fx.as_ref().filter(|f| f.is_active());
     let plugs = plugins::is_active(&t.plugins);
-    if eq.is_none() && !plugs && automation::is_flat(&t.automation) {
+    if eq.is_none() && fx.is_none() && !plugs && automation::is_flat(&t.automation) {
         add_clips(out, ti, t, srcs, sr, (tg * bl, tg * br));
         return Ok(());
     }
@@ -337,6 +345,9 @@ pub fn add_track(out: &mut [[f32; 2]], ti: usize, t: &Track, srcs: &Sources, sr:
     add_clips(&mut track, ti, t, srcs, sr, (1.0, 1.0));
     if let Some(e) = eq {
         eq::apply_frames(&mut track, sr, e);
+    }
+    if let Some(f) = fx {
+        effects::apply_frames(&mut track, sr, f);
     }
     if plugs {
         let name = if t.name.is_empty() { format!("track {}", ti + 1) } else { t.name.clone() };
@@ -772,7 +783,7 @@ mod tests {
     }
 
     fn track(clips: Vec<Clip>) -> Track {
-        Track { name: String::new(), gain_db: 0.0, pan: 0.0, mute: false, solo: false, eq: None, midi: None, plugins: vec![], automation: vec![], clips }
+        Track { name: String::new(), gain_db: 0.0, pan: 0.0, mute: false, solo: false, eq: None, fx: None, midi: None, plugins: vec![], automation: vec![], clips }
     }
 
     fn mix(tracks: Vec<Track>) -> Mix {
@@ -835,6 +846,18 @@ mod tests {
         assert!(validate(&m).is_err());
         let saved = serde_json::to_value(mix(vec![track(vec![])])).unwrap();
         assert!(saved["tracks"][0].get("eq").is_none(), "mixes without EQ keep their E3 shape");
+    }
+
+    #[test]
+    fn track_effects_run_after_the_eq_on_their_own_track_and_are_checked() {
+        let s = srcs(&[("a", dc(1.0, 0.25)), ("b", dc(1.0, 0.25))]);
+        let mut m = mix(vec![track(vec![clip("a", 0.0)]), track(vec![clip("b", 0.0)])]);
+        m.tracks[0].fx = Some(Effects { delay: Some(effects::Delay { time_ms: 500.0, feedback: 0.0, mix: 1.0, ping_pong: false, high_cut_hz: 0.0 }), ..Default::default() });
+        let out = render_sum(&m, &s).unwrap();
+        assert_eq!(out.frames[100], [0.5, 0.5], "before the echo: both dry tracks");
+        assert_eq!(out.frames[700], [0.75, 0.75], "track 1's echo adds to it, track 2 has none");
+        m.tracks[0].fx = Some(Effects { reverb: Some(effects::Reverb { size: 2.0, damping: 0.5, mix: 0.2, predelay_ms: 0.0, width: 1.0 }), ..Default::default() });
+        assert!(validate(&m).is_err());
     }
 
     #[test]

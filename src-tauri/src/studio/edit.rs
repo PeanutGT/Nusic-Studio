@@ -11,6 +11,7 @@
 use super::json::{read_json, write_json};
 use super::post::audio::Audio;
 use super::post::automation::{self, Point};
+use super::post::effects::{self, Effects};
 use super::post::eq::{self, EqSettings};
 use super::plugins;
 use crate::plugin_host::proto::Slot;
@@ -35,6 +36,8 @@ pub enum EditOp {
     Gain { db: f64, start: Option<f64>, end: Option<f64> },
     /// Tone (milestone E4): EQ over the whole track as it is at this point of the list.
     Eq(EqSettings),
+    /// Built-in effects (milestone E6c): compressor, delay, reverb over the whole track.
+    Fx(Effects),
     /// Volume automation (milestone E5): a gain envelope over the track as it is at this point
     /// of the list (times are on that timeline).
     Volume { points: Vec<Point> },
@@ -72,6 +75,7 @@ pub fn validate(ops: &[EditOp]) -> Result<(), String> {
                 }
             }
             EditOp::Eq(e) => e.validate()?,
+            EditOp::Fx(f) => f.validate()?,
             EditOp::Volume { points } => automation::validate(points)?,
             EditOp::Plugins { chain } => plugins::validate(chain)?,
         }
@@ -128,6 +132,7 @@ pub fn render(src: &Audio, ops: &[EditOp]) -> Result<Audio, String> {
                 frames[s..e.max(s)].iter_mut().for_each(|f| scale(f, g));
             }
             EditOp::Eq(e) => eq::apply_frames(&mut frames, sr, e),
+            EditOp::Fx(f) => effects::apply_frames(&mut frames, sr, f),
             EditOp::Volume { points } => automation::apply(&mut frames, sr, points, 0.0),
             EditOp::Plugins { chain } => {
                 if plugins::is_active(chain) {
@@ -358,6 +363,18 @@ mod tests {
         let EditOp::Eq(e) = &op else { panic!("{op:?}") };
         assert_eq!((e.high_db, e.high_hz, e.low_hz, e.preset.as_deref()), (4.0, 3500.0, 200.0, Some("bright")));
         assert_eq!(serde_json::to_value(&op).unwrap()["op"], "eq");
+    }
+
+    #[test]
+    fn an_fx_op_reads_as_op_fx_runs_in_the_list_and_is_checked() {
+        let op: EditOp = serde_json::from_value(serde_json::json!({"op": "fx", "delay": {"time_ms": 500.0, "feedback": 0.0, "mix": 1.0, "high_cut_hz": 0.0}})).unwrap();
+        assert_eq!(serde_json::to_value(&op).unwrap()["op"], "fx");
+        let mut a = tone(2.0);
+        a.frames.iter_mut().skip(100).for_each(|f| *f = [0.0, 0.0]);
+        let out = render(&a, &[op]).unwrap();
+        assert_eq!(out.frames[550], [0.5, 0.5], "the echo of the first 0.1 s arrives 0.5 s later");
+        let bad: EditOp = serde_json::from_value(serde_json::json!({"op": "fx", "reverb": {"size": 3.0}})).unwrap();
+        assert!(render(&tone(1.0), &[bad]).is_err());
     }
 
     #[test]
