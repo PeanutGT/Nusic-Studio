@@ -8,8 +8,9 @@ import MasterPanel, { useMaster } from "./Master";
 import { fmtTime, opText } from "./editText";
 import { fmtHz, hzAt, levelAt, SPEC_TICKS, specImage, yOf, type SpecImage } from "./Spectrogram";
 import Stems from "./Stems";
+import EffectsEditor from "./Effects";
 import ToneEditor from "./Tone";
-import { errorText, type AutoPoint, type EditOp, type EditView, type EqSettings, type LoudnessPreset, type MasterSel, type Musical, type Spectrogram, type Take, type TonePreset, type VersionInfo } from "./types";
+import { errorText, type AutoPoint, type EditOp, type EditView, type Effects, type EqSettings, type LoudnessPreset, type MasterSel, type Musical, type Spectrogram, type Take, type TonePreset, type VersionInfo } from "./types";
 import Versions from "./Versions";
 
 const GAIN_MIN = -60;
@@ -30,6 +31,14 @@ const eqOf = (ops: EditOp[]): EqSettings | null => {
   return null;
 };
 
+/** The edit list's built-in effects (E6c): at most one, edited in place like the EQ. */
+const fxOf = (ops: EditOp[]): Effects | null => {
+  const o = ops.find((x) => x.op === "fx");
+  if (!o || o.op !== "fx") return null;
+  const { op: _, ...fx } = o;
+  return fx;
+};
+
 /** The edit list's volume automation (E5); the editor keeps at most one, always last. */
 const volumeOf = (ops: EditOp[]): AutoPoint[] | null => {
   const o = ops.find((x) => x.op === "volume");
@@ -37,7 +46,7 @@ const volumeOf = (ops: EditOp[]): AutoPoint[] | null => {
 };
 
 /**
- * Add edits to the list. An EQ replaces the one already there (or is removed when null).
+ * Add edits to the list. An EQ or effects op replaces the one of its kind already there.
  * The volume automation stays the last op, so its times are those of the waveform on screen:
  * other edits go in before it, and a cut moves its points along.
  */
@@ -50,7 +59,7 @@ export function addOps(ops: EditOp[], add: EditOp[]): EditOp[] {
       if (o.points.length) out.push(o);
       continue;
     }
-    if (o.op !== "eq") {
+    if (o.op !== "eq" && o.op !== "fx") {
       if (vi < 0) out.push(o);
       else {
         const v = out[vi] as Extract<EditOp, { op: "volume" }>;
@@ -60,8 +69,8 @@ export function addOps(ops: EditOp[], add: EditOp[]): EditOp[] {
       }
       continue;
     }
-    const i = out.findIndex((x) => x.op === "eq");
-    if (i >= 0) out = out.map((x, n) => (n === i ? o : x)).filter((x, n) => n === i || x.op !== "eq");
+    const i = out.findIndex((x) => x.op === o.op);
+    if (i >= 0) out = out.map((x, n) => (n === i ? o : x)).filter((x, n) => n === i || x.op !== o.op);
     else if (vi < 0) out.push(o);
     else out.splice(vi, 0, o);
   }
@@ -70,6 +79,8 @@ export function addOps(ops: EditOp[], add: EditOp[]): EditOp[] {
 
 const withEq = (ops: EditOp[], eq: EqSettings | null): EditOp[] =>
   eq ? addOps(ops, [{ op: "eq", ...eq }]) : ops.filter((o) => o.op !== "eq");
+const withFx = (ops: EditOp[], fx: Effects | null): EditOp[] =>
+  fx ? addOps(ops, [{ op: "fx", ...fx }]) : ops.filter((o) => o.op !== "fx");
 
 /** What the waveform and the player show: the edit preview or the master preview. */
 type Shown = { duration: number; peaks: [number, number][]; preview: string };
@@ -216,6 +227,7 @@ export default function Editor({
 
   const ops = hist.stack[hist.at];
   const eq = eqOf(ops);
+  const fx = fxOf(ops);
   const vol = volumeOf(ops);
   const [autoEdit, setAutoEdit] = useState(false);
   const [music, setMusic] = useState<Musical | null>(null);
@@ -754,6 +766,15 @@ export default function Editor({
           {view && <p className="muted small-text">{t.tone.hf(view.hf_pct, view.source_hf_pct)}</p>}
         </ToneEditor>
         <p className="muted small-text">{t.tone.hint}</p>
+      </details>
+
+      <details className="tone-section" open={fx ? true : undefined}>
+        <summary>
+          <h4>{t.fx.title}</h4>
+          <span className="muted small-text">{fx ? opText({ op: "fx", ...fx }) : t.fx.none}</span>
+        </summary>
+        <EffectsEditor value={fx} bpm={music?.bpm ?? take.bpm} disabled={!ready} idPrefix="ed-fx" onCommit={(f) => commit(withFx(ops, f))} />
+        <p className="muted small-text">{t.fx.hint}</p>
       </details>
 
       <MasterPanel

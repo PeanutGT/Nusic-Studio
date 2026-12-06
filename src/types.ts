@@ -191,6 +191,7 @@ export type EditOp =
   | { op: "fade_out"; secs: number }
   | { op: "gain"; db: number; start: number | null; end: number | null }
   | ({ op: "eq" } & EqSettings)
+  | ({ op: "fx" } & Effects)
   | { op: "volume"; points: AutoPoint[] };
 
 /** A volume-automation point (E5): seconds on the timeline it runs on, level in dB (-60 .. +12). */
@@ -218,6 +219,12 @@ export type StemsStatus = {
 };
 
 /** EQ (milestone E4): low cut, low shelf, middle bell, high shelf, high cut. Cuts at 0 Hz are off. */
+/** Built-in effects (E6c). Each effect is optional; delay and reverb add to the dry signal. */
+export type Compressor = { threshold_db: number; ratio: number; attack_ms: number; release_ms: number; knee_db: number; makeup_db: number };
+export type Delay = { time_ms: number; feedback: number; mix: number; ping_pong: boolean; high_cut_hz: number };
+export type Reverb = { size: number; damping: number; mix: number; predelay_ms: number; width: number };
+export type Effects = { compressor?: Compressor; delay?: Delay; reverb?: Reverb };
+
 export type EqSettings = {
   /** The preset the values came from; null once a value is changed by hand. */
   preset: string | null;
@@ -297,7 +304,7 @@ export type MixClip = {
   fade_in: number;
   fade_out: number;
 };
-export type MixTrack = { name: string; gain_db: number; pan: number; mute: boolean; solo: boolean; eq?: EqSettings | null; automation?: AutoPoint[]; clips: MixClip[] };
+export type MixTrack = { name: string; gain_db: number; pan: number; mute: boolean; solo: boolean; eq?: EqSettings | null; fx?: Effects | null; automation?: AutoPoint[]; clips: MixClip[] };
 /** Tempo and meter of a mix (E6b); `offset` is where a bar starts, in seconds. */
 export type MixTempo = { bpm: number; beats_per_bar: number; offset: number };
 export type Mix = {

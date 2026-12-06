@@ -5,6 +5,7 @@ pub mod analyze;
 pub mod audio;
 pub mod automation;
 pub mod dynamics;
+pub mod effects;
 pub mod eq;
 pub mod metronome;
 pub mod musical;
