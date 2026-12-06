@@ -1,0 +1,124 @@
+import { invoke } from "@tauri-apps/api/core";
+import { useCallback, useEffect, useState } from "react";
+import { keyName } from "./gm";
+import { t } from "./i18n";
+import { errorText, type Take, type TranscribeStatus } from "./types";
+
+/** Audio to MIDI (E7): transcribe the stems of a stem-separation take into MIDI tracks of a new mix. */
+export default function Transcribe({ take, disabled }: { take: Take; disabled: boolean }) {
+  const [st, setSt] = useState<TranscribeStatus | null>(null);
+  const [device, setDevice] = useState("auto");
+  const [err, setErr] = useState("");
+
+  const poll = useCallback(async () => {
+    try {
+      setSt(await invoke<TranscribeStatus>("transcribe_status"));
+    } catch (e) {
+      setErr(errorText(e));
+    }
+  }, []);
+  useEffect(() => {
+    poll();
+  }, [poll]);
+  const active = st?.state === "running" || st?.state === "installing";
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(poll, 700);
+    return () => window.clearInterval(timer);
+  }, [active, poll]);
+
+  const call = async (cmd: string, args?: Record<string, unknown>) => {
+    setErr("");
+    try {
+      await invoke(cmd, args);
+    } catch (e) {
+      setErr(errorText(e));
+    }
+    poll();
+  };
+
+  const stems = take.checks.filter((c) => c.stem);
+  if (!stems.length) return <p className="muted small-text">{t.midiOut.needStems}</p>;
+  if (!st) return null;
+  const mine = st.source === take.id;
+  const pct = Math.round((st.pct ?? 0) * 100);
+  const report = mine && st.state === "done" ? st.report : null;
+
+  return (
+    <div className="stems">
+      {!st.installed && st.state !== "installing" ? (
+        <>
+          <p className="small-text">{t.midiOut.notInstalled}</p>
+          <button disabled={disabled} onClick={() => call("transcribe_install")}>
+            {t.midiOut.install}
+          </button>
+        </>
+      ) : (
+        <div className="row tools">
+          <label className="field">
+            <span>{t.stems.device}</span>
+            <select value={device} onChange={(e) => setDevice(e.target.value)} disabled={active}>
+              {Object.entries(t.stems.devices).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+          {active ? (
+            <button onClick={() => call("transcribe_cancel")}>{t.stems.cancel}</button>
+          ) : (
+            <button className="primary" disabled={disabled || !st.installed} onClick={() => call("transcribe_start", { input: { id: take.id, device } })}>
+              {t.midiOut.start(stems.length)}
+            </button>
+          )}
+        </div>
+      )}
+      {active && (
+        <p className="small-text mono" aria-live="polite">
+          {mine || st.state === "installing" ? `${t.midiOut.phase[st.phase] ?? st.phase} ${st.state === "running" ? `${pct}%` : ""}` : t.midiOut.busyOther}
+        </p>
+      )}
+      {active && st.state === "running" && <progress max={100} value={pct} />}
+      {report && (
+        <>
+          <p className="small-text">{t.midiOut.done(st.elapsed_s, st.device, report.tempo.bpm, report.tempo.beats_per_bar)}</p>
+          <table className="small-text midi-report">
+            <thead>
+              <tr>
+                <th>{t.midiOut.cols.stem}</th>
+                <th>{t.midiOut.cols.model}</th>
+                <th>{t.midiOut.cols.notes}</th>
+                <th>{t.midiOut.cols.range}</th>
+                <th>{t.midiOut.cols.poly}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.parts.map((p) => (
+                <tr key={p.stem}>
+                  <td>{t.stems.names[p.stem] ?? p.stem}</td>
+                  <td className="mono">{p.model}</td>
+                  <td className="mono">{p.notes}</td>
+                  <td className="mono">{p.low == null || p.high == null ? "—" : p.stem === "drums" ? t.midiOut.drumKeys(p.low, p.high) : `${keyName(p.low)}–${keyName(p.high)}`}</td>
+                  <td className="mono">{p.max_polyphony}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+      {st.state === "failed" && (
+        <details className="small-text error">
+          <summary>
+            {t.midiOut.failed}
+            {st.error}
+          </summary>
+          <pre className="log">{st.log.join("\n")}</pre>
+        </details>
+      )}
+      {st.state === "cancelled" && <p className="muted small-text">{t.stems.cancelled}</p>}
+      {err && <p className="error small-text">{err}</p>}
+      <p className="muted small-text">{t.midiOut.hint}</p>
+    </div>
+  );
+}

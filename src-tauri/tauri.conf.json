@@ -54,6 +54,7 @@
     "resources": {
       "resources/ace_worker.py": "resources/ace_worker.py",
       "resources/stems_worker.py": "resources/stems_worker.py",
+      "resources/transcribe_worker.py": "resources/transcribe_worker.py",
       "resources/defaults/": "resources/defaults/"
     }
   },

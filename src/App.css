@@ -1676,3 +1676,18 @@ button.ms.on {
   margin: 0;
   padding-left: 1.4em;
 }
+
+/* audio to MIDI (E7): what each stem's transcription measured */
+.midi-report {
+  border-collapse: collapse;
+  margin: 6px 0;
+}
+.midi-report th,
+.midi-report td {
+  padding: 2px 10px 2px 0;
+  text-align: left;
+}
+.midi-report th {
+  font-weight: 500;
+  color: var(--muted);
+}

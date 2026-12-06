@@ -15,12 +15,12 @@ use super::edit::{self, EditOp};
 use super::json::write_json;
 use super::pipeline;
 use super::post::audio::{self, Audio};
-use crate::setup::exec::{self, Cmd};
-use serde::{Deserialize, Serialize};
+use super::addon::{self, Runner};
+use crate::setup::exec::Cmd;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// What `install` puts in the add-on folder (all `--no-deps`; torch, numpy, einops, pyyaml, tqdm,
 /// safetensors and huggingface-hub come from ACE-Step's environment).
@@ -28,34 +28,7 @@ pub const PACKAGES: [&str; 4] = ["demucs==4.1.0", "julius==0.2.8", "lameenc==1.9
 pub const MODELS: [&str; 2] = ["htdemucs", "htdemucs_ft"];
 pub const STEMS: [&str; 4] = ["drums", "bass", "other", "vocals"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum State {
-    #[default]
-    Idle,
-    Installing,
-    Running,
-    Done,
-    Failed,
-    Cancelled,
-}
-
-#[derive(Debug, Clone, Serialize, Default)]
-pub struct Status {
-    pub state: State,
-    pub installed: bool,
-    pub phase: String,
-    pub pct: f64,
-    /// Take being separated, and the take made from it once done.
-    pub source: Option<String>,
-    pub take_id: Option<String>,
-    pub device: Option<String>,
-    pub model: Option<String>,
-    pub elapsed_s: Option<f64>,
-    pub error: Option<String>,
-    /// Last lines the installer or worker printed, for the error view.
-    pub log: Vec<String>,
-}
+pub use super::addon::{State, Status};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct StemsInput {
@@ -91,77 +64,25 @@ pub fn installed(site: &Path) -> bool {
 }
 
 #[derive(Clone, Default)]
-pub struct Stems {
-    status: Arc<Mutex<Status>>,
-    cancel: Arc<AtomicBool>,
-}
-
-fn push_log(s: &mut Status, line: &str) {
-    s.log.push(line.chars().take(400).collect());
-    if s.log.len() > 40 {
-        s.log.remove(0);
-    }
-}
+pub struct Stems(Runner);
 
 impl Stems {
-    fn set(&self, f: impl FnOnce(&mut Status)) {
-        f(&mut self.status.lock().unwrap_or_else(|e| e.into_inner()));
-    }
-
     pub fn status(&self, site: &Path) -> Status {
-        let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        s.installed = installed(site);
-        s
-    }
-
-    fn busy(&self) -> bool {
-        matches!(self.status.lock().unwrap_or_else(|e| e.into_inner()).state, State::Installing | State::Running)
+        self.0.status(installed(site))
     }
 
     pub fn cancel(&self) {
-        if self.busy() {
-            self.cancel.store(true, Ordering::Relaxed);
-        }
+        self.0.cancel()
     }
 
     /// Install the add-on in the background: `uv pip install --python <py> --target <site>`.
     pub fn install(&self, uv: PathBuf, python: PathBuf, site: PathBuf) -> Result<(), String> {
-        if self.busy() {
-            return Err("stem separation is busy".into());
-        }
-        self.cancel.store(false, Ordering::Relaxed);
-        self.set(|s| *s = Status { state: State::Installing, phase: "installing".into(), ..Default::default() });
-        let me = self.clone();
-        std::thread::spawn(move || {
-            let tmp = site.with_extension("tmp");
-            let _ = std::fs::remove_dir_all(&tmp);
-            let mut argv = vec![uv.to_string_lossy().into_owned(), "pip".into(), "install".into(), "--python".into()];
-            argv.extend([python.to_string_lossy().into_owned(), "--target".into(), tmp.to_string_lossy().into_owned(), "--no-deps".into()]);
-            argv.extend(PACKAGES.iter().map(|p| p.to_string()));
-            let cmd = Cmd::new(argv, site.parent().map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir));
-            let r = std::fs::create_dir_all(site.parent().unwrap_or(&site))
-                .map_err(|e| e.to_string())
-                .and_then(|_| exec::run(&cmd, &me.cancel, &mut |l| me.set(|s| push_log(s, l))))
-                .and_then(|_| {
-                    let _ = std::fs::remove_dir_all(&site);
-                    std::fs::rename(&tmp, &site).map_err(|e| format!("cannot move the add-on into place: {e}"))
-                });
-            let cancelled = me.cancel.load(Ordering::Relaxed);
-            me.set(|s| match r {
-                Ok(()) => (s.state, s.phase) = (State::Idle, "installed".into()),
-                Err(_) if cancelled => s.state = State::Cancelled,
-                Err(e) => (s.state, s.error) = (State::Failed, Some(e)),
-            });
-            if me.status.lock().map(|s| s.state != State::Idle).unwrap_or(true) {
-                let _ = std::fs::remove_dir_all(&tmp);
-            }
-        });
-        Ok(())
+        self.0.install("stem separation", uv, python, site, PACKAGES.iter().map(|p| p.to_string()).collect())
     }
 
     /// Separate in the background; the result is a new take.
     pub fn start(&self, job: Job) -> Result<(), String> {
-        if self.busy() {
+        if self.0.busy() {
             return Err("stem separation is busy".into());
         }
         if !installed(&job.site) {
@@ -175,77 +96,33 @@ impl Stems {
         if !["auto", "cuda", "cpu"].contains(&device.as_str()) {
             return Err(format!("unknown device '{device}'"));
         }
-        self.cancel.store(false, Ordering::Relaxed);
         let source_id = job.input.id.clone();
-        self.set(|s| {
-            *s = Status { state: State::Running, phase: "preparing".into(), source: Some(source_id), model: Some(model.clone()), ..Default::default() }
-        });
-        let me = self.clone();
-        std::thread::spawn(move || {
-            let t0 = std::time::Instant::now();
-            let r = me.run(&job, &model, &device);
-            let cancelled = me.cancel.load(Ordering::Relaxed);
-            me.set(|s| {
-                s.elapsed_s = Some((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0);
-                match r {
-                    Ok(id) => (s.state, s.phase, s.pct, s.take_id) = (State::Done, "done".into(), 1.0, Some(id)),
-                    Err(_) if cancelled => s.state = State::Cancelled,
-                    Err(e) => (s.state, s.error) = (State::Failed, Some(e)),
-                }
-            });
-        });
-        Ok(())
+        self.0.spawn("stem separation", source_id, model.clone(), move |r| run(r, &job, &model, &device))
     }
+}
 
-    fn run(&self, job: &Job, model: &str, device: &str) -> Result<String, String> {
-        let base = job.take["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("track");
-        let title = format!("{base}（分軌）");
-        let dir = new_take_dir(&job.out_root, &title)?;
-        let fail = |e: String| {
-            let _ = pipeline::discard(&job.ws, &dir, &e, None);
-            e
-        };
-        let src = dir.join("source.wav");
-        audio::encode(&job.source, &src, "wav24", &Default::default()).map_err(fail)?;
-        let tmp = dir.join("stems-tmp");
-        let mut argv = job.python.clone();
-        argv.push(job.script.to_string_lossy().into_owned());
-        argv.extend(["--in".into(), src.to_string_lossy().into_owned(), "--out".into(), tmp.to_string_lossy().into_owned()]);
-        argv.extend(["--model".into(), model.into(), "--device".into(), device.into()]);
-        let sep = if cfg!(windows) { ";" } else { ":" };
-        let pythonpath = match std::env::var("PYTHONPATH") {
-            Ok(p) if !p.is_empty() => format!("{}{sep}{p}", job.site.display()),
-            _ => job.site.to_string_lossy().into_owned(),
-        };
-        let cmd = Cmd::new(argv, dir.clone()).env("PYTHONPATH", pythonpath);
-        let mut result: Option<Value> = None;
-        let mut error: Option<String> = None;
-        let ran = exec::run(&cmd, &self.cancel, &mut |line| {
-            let ev = line.trim().starts_with('{').then(|| serde_json::from_str::<Value>(line.trim()).ok()).flatten();
-            match ev.as_ref().and_then(|e| e["event"].as_str()) {
-                Some("phase") => {
-                    let e = ev.as_ref().unwrap();
-                    let (name, pct) = (e["name"].as_str().unwrap_or("").to_string(), e["pct"].as_f64().unwrap_or(0.0));
-                    self.set(|s| (s.phase, s.pct) = (name, pct));
-                }
-                Some("result") => result = ev.clone(),
-                Some("error") => {
-                    let e = ev.as_ref().unwrap();
-                    error = Some(format!("{}: {}", e["code"].as_str().unwrap_or("error"), e["message"].as_str().unwrap_or("")));
-                }
-                _ => self.set(|s| push_log(s, line)),
-            }
-        });
-        if let Err(e) = ran {
-            return Err(fail(error.unwrap_or(e)));
-        }
-        let result = result.ok_or_else(|| fail(error.unwrap_or_else(|| "the stem worker gave no result".into())))?;
-        let used = result["device"].as_str().unwrap_or(device).to_string();
-        self.set(|s| (s.phase, s.pct, s.device) = ("writing".into(), 0.95, Some(used.clone())));
-        let take_id = finish_take(job, &dir, &tmp, &title, model, &used, &result).map_err(fail)?;
-        let _ = std::fs::remove_dir_all(&tmp);
-        Ok(take_id)
-    }
+fn run(runner: &Runner, job: &Job, model: &str, device: &str) -> Result<String, String> {
+    let base = job.take["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("track");
+    let title = format!("{base}（分軌）");
+    let dir = new_take_dir(&job.out_root, &title)?;
+    let fail = |e: String| {
+        let _ = pipeline::discard(&job.ws, &dir, &e, None);
+        e
+    };
+    let src = dir.join("source.wav");
+    audio::encode(&job.source, &src, "wav24", &Default::default()).map_err(fail)?;
+    let tmp = dir.join("stems-tmp");
+    let mut argv = job.python.clone();
+    argv.push(job.script.to_string_lossy().into_owned());
+    argv.extend(["--in".into(), src.to_string_lossy().into_owned(), "--out".into(), tmp.to_string_lossy().into_owned()]);
+    argv.extend(["--model".into(), model.into(), "--device".into(), device.into()]);
+    let cmd = Cmd::new(argv, dir.clone()).env("PYTHONPATH", addon::pythonpath(&job.site));
+    let result = runner.run_worker(&cmd).map_err(fail)?;
+    let used = result["device"].as_str().unwrap_or(device).to_string();
+    runner.set(|s| (s.phase, s.pct, s.device) = ("writing".into(), 0.95, Some(used.clone())));
+    let take_id = finish_take(job, &dir, &tmp, &title, model, &used, &result).map_err(fail)?;
+    let _ = std::fs::remove_dir_all(&tmp);
+    Ok(take_id)
 }
 
 pub(crate) fn new_take_dir(root: &Path, title: &str) -> Result<PathBuf, String> {

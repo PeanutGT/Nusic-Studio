@@ -43,6 +43,7 @@ struct AppState {
     setup: setup::Setup,
     setup_layout: setup::Layout,
     stems: studio::stems::Stems,
+    transcriber: studio::transcribe::Transcriber,
     midi_cache: Arc<studio::midi::RenderCache>,
     soundfonts: Arc<studio::soundfont::SoundFonts>,
     recorder: Arc<studio::record::Recorder>,
@@ -455,9 +456,7 @@ async fn stems_install(state: State<'_, AppState>) -> Result<(), EngineError> {
     if py.len() != 1 {
         return Err(EngineError::new("no_python", "ACE-Step has no Python environment yet (.venv); generate once, then install", ""));
     }
-    let bundled = state.setup_layout.uv_dir().join(if cfg!(windows) { "uv.exe" } else { "uv" });
-    let uv = if bundled.is_file() { Some(bundled) } else { engine::python::find_on_path("uv") }
-        .ok_or_else(|| EngineError::new("uv_missing", "uv was not found", "install uv (https://docs.astral.sh/uv/) and put it on PATH"))?;
+    let uv = uv_path(&state)?;
     state.stems.install(uv, PathBuf::from(&py[0]), stems_site(&state)).map_err(|e| EngineError::new("stems", e, ""))
 }
 
@@ -496,6 +495,69 @@ async fn stems_start(state: State<'_, AppState>, input: studio::stems::StemsInpu
 #[tauri::command]
 fn stems_cancel(state: State<AppState>) {
     state.stems.cancel();
+}
+
+// ---- audio to MIDI (E7) --------------------------------------------------------------------
+
+fn transcribe_site(state: &AppState) -> PathBuf {
+    studio::transcribe::site_dir(&state.setup_layout.root)
+}
+
+fn uv_path(state: &AppState) -> Result<PathBuf, EngineError> {
+    let bundled = state.setup_layout.uv_dir().join(if cfg!(windows) { "uv.exe" } else { "uv" });
+    if bundled.is_file() { Some(bundled) } else { engine::python::find_on_path("uv") }
+        .ok_or_else(|| EngineError::new("uv_missing", "uv was not found", "install uv (https://docs.astral.sh/uv/) and put it on PATH"))
+}
+
+#[tauri::command]
+fn transcribe_status(state: State<AppState>) -> studio::transcribe::Status {
+    state.transcriber.status(&transcribe_site(&state))
+}
+
+/// Install the transcription add-on next to the engine, built for ACE-Step's Python.
+#[tauri::command]
+async fn transcribe_install(state: State<'_, AppState>) -> Result<(), EngineError> {
+    let py = ace_python(&state)?;
+    if py.len() != 1 {
+        return Err(EngineError::new("no_python", "ACE-Step has no Python environment yet (.venv); generate once, then install", ""));
+    }
+    let uv = uv_path(&state)?;
+    state.transcriber.install(uv, PathBuf::from(&py[0]), transcribe_site(&state)).map_err(|e| EngineError::new("transcribe", e, ""))
+}
+
+/// Transcribe the stems of a stem-separation take into MIDI tracks of a new mix.
+#[tauri::command]
+async fn transcribe_start(state: State<'_, AppState>, input: studio::transcribe::TranscribeInput) -> Result<(), EngineError> {
+    let python = ace_python(&state)?;
+    let take = state.library()?.get(&input.id).ok_or_else(|| err(format!("unknown take '{}'", input.id)))?;
+    let dir = PathBuf::from(take["dir"].as_str().unwrap_or(""));
+    // the tempo comes from what was separated (the stems add up to it); older takes: the first stem
+    let src = Some(dir.join("source.wav")).filter(|p| p.is_file()).or_else(|| studio::transcribe::take_stems(&take).first().map(|s| s.2.clone()));
+    let src = src.ok_or_else(|| EngineError::new("transcribe", "this take is not a stem separation: separate it into stems first", ""))?;
+    let cache = state.edit_cache.clone();
+    let source = tauri::async_runtime::spawn_blocking(move || cache.decode(&src))
+        .await
+        .map_err(|e| err(e.to_string()))?
+        .map_err(|e| EngineError::new("transcribe", e, ""))?;
+    let mut input = input;
+    if input.device.as_deref().unwrap_or("auto") == "auto" && state.queue.view().current.is_some() {
+        input.device = Some("cpu".into());
+    }
+    let job = studio::transcribe::Job {
+        python,
+        script: state.worker_script.with_file_name("transcribe_worker.py"),
+        site: transcribe_site(&state),
+        ws: state.ws(),
+        take,
+        source,
+        input,
+    };
+    state.transcriber.start(job).map_err(|e| EngineError::new("transcribe", e, ""))
+}
+
+#[tauri::command]
+fn transcribe_cancel(state: State<AppState>) {
+    state.transcriber.cancel();
 }
 
 /// Save the mix, render it (master included), measure it and write a preview to play.
@@ -806,7 +868,7 @@ pub fn run() {
             let plugin_list = app.path().app_data_dir()?.join("plugins.json");
             let preview_dir = app.path().app_cache_dir()?.join("preview");
             let _ = std::fs::remove_dir_all(&preview_dir); // previews are throwaway; start clean
-            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), mix_cache: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script, setup, setup_layout, stems: Default::default(), midi_cache: Default::default(), soundfonts: Default::default(), recorder: Default::default(), plugin_list, plugin_windows });
+            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), mix_cache: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script, setup, setup_layout, stems: Default::default(), transcriber: Default::default(), midi_cache: Default::default(), soundfonts: Default::default(), recorder: Default::default(), plugin_list, plugin_windows });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -863,6 +925,10 @@ pub fn run() {
             stems_install,
             stems_start,
             stems_cancel,
+            transcribe_status,
+            transcribe_install,
+            transcribe_start,
+            transcribe_cancel,
             knob_table,
             set_setting,
             unset_setting,
