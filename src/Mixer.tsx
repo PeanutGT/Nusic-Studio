@@ -5,6 +5,8 @@ import AutomationLane from "./Automation";
 import { eqSummary, isActive } from "./eq";
 import Versions from "./Versions";
 import { t } from "./i18n";
+import EffectsEditor, { fxActive, fxSummary } from "./Effects";
+
 import PianoRoll, { pickMidi, saveMidi, useSoundFonts } from "./PianoRoll";
 import Recorder from "./Recorder";
 import ToneEditor from "./Tone";
@@ -1016,6 +1018,17 @@ export default function Mixer({
                         EQ
                       </button>
                       <button
+                        className={`ms${fxActive(tr.fx) ? " on" : ""}`}
+                        title={fxActive(tr.fx) ? `${t.fx.trackOn}：${fxSummary(tr.fx!)}` : t.fx.title}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelTrack(ti);
+                          eqPanel.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                        }}
+                      >
+                        FX
+                      </button>
+                      <button
                         className={`ms${autoTrack === ti || tr.automation?.length ? " on" : ""}`}
                         aria-pressed={autoTrack === ti}
                         title={tr.automation?.length ? `${t.automation.trackOn}（${t.automation.points(tr.automation.length)}）` : t.automation.title}
@@ -1238,6 +1251,16 @@ export default function Mixer({
                   onCommit={(eq) => track(selTrack, (x) => void (x.eq = eq))}
                 />
                 <p className="muted small-text">{t.tone.trackHint}</p>
+                <h4>{t.fx.trackTitle(mix.tracks[selTrack].name || t.mix.defaultTrack(selTrack + 1))}</h4>
+                <EffectsEditor
+                  key={`fx${selTrack}`}
+                  value={mix.tracks[selTrack].fx ?? null}
+                  bpm={takeById.get(mix.tracks[selTrack].clips[0]?.take ?? "")?.bpm ?? null}
+                  disabled={false}
+                  idPrefix="mx-fx"
+                  onCommit={(f) => track(selTrack, (x) => void (x.fx = f))}
+                />
+                <p className="muted small-text">{t.fx.trackHint}</p>
               </div>
             )}
 
