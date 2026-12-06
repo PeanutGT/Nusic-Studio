@@ -236,6 +236,64 @@ pub fn export(part: &MidiPart, tempo: &Tempo) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Write several parts as a multi-track (Type 1) Standard MIDI File: a tempo track, then one
+/// named track per part. Drum parts play on channel 10, the others on channels 1–16 in order
+/// (skipping 10).
+pub fn export_tracks(parts: &[(String, MidiPart)], tempo: &Tempo) -> Result<Vec<u8>, String> {
+    use midly::num::{u4, u7, u15, u24, u28};
+    use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
+    if parts.is_empty() {
+        return Err("no MIDI tracks to export".into());
+    }
+    for (_, p) in parts {
+        p.validate()?;
+    }
+    let tick = |beat: f64| (beat * PPQ as f64).round().max(0.0) as u64;
+    fn finish(mut timed: Vec<(u64, u8, TrackEventKind<'_>)>) -> Vec<TrackEvent<'_>> {
+        timed.sort_by_key(|t| (t.0, t.1));
+        let mut last = 0;
+        let mut track: Vec<TrackEvent> = timed
+            .into_iter()
+            .map(|(t, _, kind)| {
+                let delta = u28::new((t - last) as u32);
+                last = t;
+                TrackEvent { delta, kind }
+            })
+            .collect();
+        track.push(TrackEvent { delta: u28::new(0), kind: TrackEventKind::Meta(MetaMessage::EndOfTrack) });
+        track
+    }
+    let mut smf = Smf::new(Header::new(Format::Parallel, Timing::Metrical(u15::new(PPQ))));
+    smf.tracks.push(finish(vec![
+        (0, 0, TrackEventKind::Meta(MetaMessage::Tempo(u24::new((60_000_000.0 / tempo.bpm).round() as u32)))),
+        (0, 0, TrackEventKind::Meta(MetaMessage::TimeSignature(tempo.beats_per_bar.min(255) as u8, 2, 24, 8))),
+    ]));
+    let mut next = 0u8;
+    for (name, part) in parts {
+        let ch = if part.drums {
+            DRUM_CHANNEL as u8
+        } else {
+            let c = next;
+            next = if next + 1 == DRUM_CHANNEL as u8 { next + 2 } else { next + 1 } % 16;
+            c
+        };
+        let ch = u4::new(ch);
+        let mut timed = vec![(0, 0, TrackEventKind::Meta(MetaMessage::TrackName(name.as_bytes())))];
+        if !part.drums {
+            timed.push((0, 1, TrackEventKind::Midi { channel: ch, message: MidiMessage::ProgramChange { program: u7::new(part.program) } }));
+        }
+        for n in &part.notes {
+            let (s, e) = (tick(n.start), tick(n.start + n.length).max(tick(n.start) + 1));
+            timed.push((s, 3, TrackEventKind::Midi { channel: ch, message: MidiMessage::NoteOn { key: u7::new(n.pitch), vel: u7::new(n.velocity) } }));
+            timed.push((e, 2, TrackEventKind::Midi { channel: ch, message: MidiMessage::NoteOff { key: u7::new(n.pitch), vel: u7::new(0) } }));
+        }
+        smf.tracks.push(finish(timed));
+    }
+    let mut out = vec![];
+    smf.write_std(&mut out).map_err(|e| format!("cannot write MIDI: {e}"))?;
+    Ok(out)
+}
+
 /// Rendered MIDI tracks kept so that moving a fader does not re-run the synthesizer.
 #[derive(Default)]
 pub struct RenderCache {
@@ -309,6 +367,31 @@ mod tests {
         drums.drums = true;
         let back = import(&export(&drums, &t).unwrap()).unwrap();
         assert!(back.parts[0].1.drums && back.parts[0].0.contains("drums"));
+    }
+
+    #[test]
+    fn a_mix_exports_as_one_named_track_per_part() {
+        let mut drums = part(&[(36, 0.0, 0.25), (38, 1.0, 0.25)]);
+        drums.drums = true;
+        let mut bass = part(&[(40, 0.0, 1.0)]);
+        bass.program = 33;
+        let parts: Vec<(String, MidiPart)> = vec![("鼓 MIDI".into(), drums.clone()), ("貝斯 MIDI".into(), bass.clone()), ("其他 MIDI".into(), part(&[(60, 2.0, 1.0)]))];
+        let bytes = export_tracks(&parts, &tempo()).unwrap();
+        let smf = midly::Smf::parse(&bytes).unwrap();
+        assert_eq!((smf.header.format, smf.tracks.len()), (midly::Format::Parallel, 4), "tempo track + 3");
+        let name = |t: &Vec<midly::TrackEvent>| t.iter().find_map(|e| match e.kind {
+            midly::TrackEventKind::Meta(midly::MetaMessage::TrackName(n)) => Some(String::from_utf8_lossy(n).into_owned()),
+            _ => None,
+        });
+        assert_eq!(name(&smf.tracks[2]).as_deref(), Some("貝斯 MIDI"));
+        let channels = |t: &Vec<midly::TrackEvent>| t.iter().find_map(|e| match e.kind { midly::TrackEventKind::Midi { channel, .. } => Some(channel.as_int()), _ => None });
+        assert_eq!([channels(&smf.tracks[1]), channels(&smf.tracks[2]), channels(&smf.tracks[3])], [Some(9), Some(0), Some(1)]);
+        // our own importer reads it back: one part per track, the drums on the drum channel
+        let back = import(&bytes).unwrap();
+        assert_eq!(back.parts.len(), 3);
+        assert!(back.parts.iter().any(|(_, p)| p.drums && p.notes.len() == 2));
+        assert!(back.parts.iter().any(|(_, p)| p.program == 33 && p.notes == bass.notes));
+        assert!(export_tracks(&[], &tempo()).is_err());
     }
 
     #[test]

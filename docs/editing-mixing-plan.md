@@ -197,3 +197,9 @@ E6f 的取捨（Peanut 2026-12-06 決定做完整第三方外掛）：外掛的�
 - **Transkun（鋼琴）**：外掛改成裝 `nnAudio==0.3.3`、`transkun==2.0.1`（MIT，含 56 MB 權重）、`moduleconf==0.1.4`，一樣 `--no-deps`。Transkun 的模組在載入時會 import pretty_midi 與 mir_eval（只用在寫 MIDI 與評分），ACE-Step 環境沒有時 worker 放空模組代替，不另外安裝。輸入是 44.1 kHz 立體聲，延音踏板事件丟掉，力度用模型輸出的。
 - **每軌選轉譜器**：鼓一律 ADTOF；鋼琴預設 Transkun（有裝時），其他預設 basic-pitch；介面可逐軌在 basic-pitch 與 Transkun 間切換。E7a 裝的外掛沒有 Transkun，介面提示重新安裝。
 - **人聲（SOME）延後**：SOME 的推論相依 librosa<0.10、fairseq、lightning 等，checkpoint 436 MB，而 Nusic Studio 以器樂為主、E7-0 也還沒測到真的人聲，所以人聲先用 basic-pitch。之後有人聲需求再評估。
+
+## E7c 實作（2026-12）
+
+- **對齊格線與重建**：轉譜前可選對齊強度（不對齊／一半／完全）與格線（1、1/2、1/4、1/8、1/3 拍）。每次轉譜把執行紀錄（速度、各軌音量、略過的分軌、音符檔）存在 `<作品>/midi/transcription.json`，之後改設定按「用這個設定重建混音」，Rust 直接讀上次的音符另開一個混音，不重跑模型（指令 `transcribe_rebuild`；`transcribe_last` 讓編輯器隨時顯示上次的量測值）。
+- **chroma 相關係數**：每個非鼓的軌，把音符換成每 0.085 秒的 12 音級能量（響著的音符加上力度），和分軌音訊的 chroma（65 Hz–2.1 kHz，每格正規化）做皮爾森相關，只算分軌有聲音的時間（`musical::chroma_frames`、`transcribe::chroma_r`）。它代表和音訊的一致程度，泛音與漏音也算進去，不是轉譜正確率；介面的欄位說明照這樣寫。測試：C4→E4 的音訊，對的音符 r > 0.8，前後對調或錯音 < 0.2。
+- **多軌 .mid 匯出**：混音的匯出區多了「匯出所有 MIDI 軌」，寫成 Type 1 Standard MIDI File（480 PPQ）：第一軌是速度與拍號，之後每條 MIDI 軌一軌，軌名就是混音的軌道名稱；鼓在第 10 頻道，其他依序用 1–16 頻道（跳過 10），各帶 Program Change（`midi::export_tracks`、指令 `midi_export_mix`）。本 app 的匯入可讀回同樣的聲部。

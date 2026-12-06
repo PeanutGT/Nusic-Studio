@@ -234,13 +234,17 @@ export type TranscribeStatus = StemsStatus & {
   mix_id?: string | null;
   /** Optional parts installed with the add-on: "transkun". */
   features?: string[];
-  report?: {
-    tempo: { bpm: number; beats_per_bar: number; offset: number };
-    parts: { stem: string; model: string; notes: number; low: number | null; high: number | null; max_polyphony: number; level_db: number | null }[];
-    skipped: { stem: string; level_db: number }[];
-    gate_db: number;
-    elapsed_s: number | null;
-  } | null;
+  report?: TranscribeReport | null;
+};
+
+/** What a transcription measured (also kept with the take, see `transcribe_last`). */
+export type TranscribeReport = {
+  tempo: { bpm: number; beats_per_bar: number; offset: number };
+  parts: { stem: string; model: string; notes: number; low: number | null; high: number | null; max_polyphony: number; level_db: number | null; chroma_r: number | null }[];
+  skipped: { stem: string; level_db: number }[];
+  gate_db: number;
+  elapsed_s: number | null;
+  mix?: string;
 };
 
 /** EQ (milestone E4): low cut, low shelf, middle bell, high shelf, high cut. Cuts at 0 Hz are off. */
