@@ -194,7 +194,15 @@ export type EditOp =
   | { op: "fade_out"; secs: number }
   | { op: "gain"; db: number; start: number | null; end: number | null }
   | ({ op: "eq" } & EqSettings)
-  | { op: "volume"; points: AutoPoint[] };
+  | { op: "volume"; points: AutoPoint[] }
+  | { op: "plugins"; chain: PluginSlot[] };
+
+/** A third-party plugin (E6f) found by a scan. */
+export type PluginInfo = { format: "vst3" | "clap"; path: string; id: string; name: string; vendor: string; version: string; instrument: boolean };
+/** One plugin in an effect chain; `state` = the plugin's own saved settings (base64), null = its defaults. */
+export type PluginSlot = { format: "vst3" | "clap"; path: string; id: string; name: string; state?: string | null; bypass?: boolean };
+/** The last plugin scan: extra folders, plugins found, files that failed. */
+export type PluginList = { dirs: string[]; plugins: PluginInfo[]; failed: { path: string; error: string }[]; scanned?: string };
 
 /** A volume-automation point (E5): seconds on the timeline it runs on, level in dB (-60 .. +12). */
 export type AutoPoint = { t: number; db: number };
@@ -297,7 +305,7 @@ export type MixClip = {
   fade_in: number;
   fade_out: number;
 };
-export type MixTrack = { name: string; gain_db: number; pan: number; mute: boolean; solo: boolean; eq?: EqSettings | null; automation?: AutoPoint[]; midi?: MidiPart | null; clips: MixClip[] };
+export type MixTrack = { name: string; gain_db: number; pan: number; mute: boolean; solo: boolean; eq?: EqSettings | null; plugins?: PluginSlot[]; automation?: AutoPoint[]; midi?: MidiPart | null; clips: MixClip[] };
 /** A MIDI note (E6d): key 0–127, start and length in beats from the first bar. */
 export type MidiNote = { pitch: number; start: number; length: number; velocity: number };
 /** A MIDI track's instrument and notes (E6d); `soundfont` null = the default bank. */

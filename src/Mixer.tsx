@@ -6,6 +6,7 @@ import { eqSummary, isActive } from "./eq";
 import Versions from "./Versions";
 import { t } from "./i18n";
 import PianoRoll, { pickMidi, saveMidi, useSoundFonts } from "./PianoRoll";
+import PluginChain from "./Plugins";
 import Recorder from "./Recorder";
 import ToneEditor from "./Tone";
 import {
@@ -1016,6 +1017,17 @@ export default function Mixer({
                         EQ
                       </button>
                       <button
+                        className={`ms${tr.plugins?.some((p) => !p.bypass) ? " on" : ""}`}
+                        title={tr.plugins?.length ? `${t.plug.trackButton}：${tr.plugins.map((p) => p.name).join("、")}` : t.plug.title}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelTrack(ti);
+                          eqPanel.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                        }}
+                      >
+                        P
+                      </button>
+                      <button
                         className={`ms${autoTrack === ti || tr.automation?.length ? " on" : ""}`}
                         aria-pressed={autoTrack === ti}
                         title={tr.automation?.length ? `${t.automation.trackOn}（${t.automation.points(tr.automation.length)}）` : t.automation.title}
@@ -1238,6 +1250,9 @@ export default function Mixer({
                   onCommit={(eq) => track(selTrack, (x) => void (x.eq = eq))}
                 />
                 <p className="muted small-text">{t.tone.trackHint}</p>
+                <h4>{t.plug.trackTitle(mix.tracks[selTrack].name || t.mix.defaultTrack(selTrack + 1))}</h4>
+                <PluginChain key={`plug${selTrack}`} value={mix.tracks[selTrack].plugins ?? []} onChange={(c) => track(selTrack, (x) => void (x.plugins = c))} />
+                <p className="muted small-text">{t.plug.trackHint}</p>
               </div>
             )}
 

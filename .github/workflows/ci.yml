@@ -37,6 +37,14 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked
 
+      # E6f: the plugin host end to end, with a test gain built as both CLAP and VST3
+      - name: Plugin host test (CLAP + VST3)
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          cargo build --release --manifest-path tests/plugins/Cargo.toml
+          NUSIC_TEST_PLUGINS=tests/plugins/target/release cargo test --locked --test plugin_host -- --ignored
+
       - name: Build installer
         run: npm run tauri build
 

@@ -29,5 +29,7 @@ export function opText(o: EditOp): string {
       return s.eq(eqSummary(o));
     case "volume":
       return s.volume(o.points.length);
+    case "plugins":
+      return s.plugins(o.chain.filter((x) => !x.bypass).map((x) => x.name).join("、"));
   }
 }

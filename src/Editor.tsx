@@ -7,8 +7,9 @@ import Issues from "./Issues";
 import MasterPanel, { useMaster } from "./Master";
 import { fmtTime, opText } from "./editText";
 import Stems from "./Stems";
+import PluginChain from "./Plugins";
 import ToneEditor from "./Tone";
-import { errorText, type AutoPoint, type EditOp, type EditView, type EqSettings, type LoudnessPreset, type MasterSel, type Musical, type Take, type TonePreset, type VersionInfo } from "./types";
+import { errorText, type AutoPoint, type EditOp, type EditView, type EqSettings, type LoudnessPreset, type MasterSel, type Musical, type PluginSlot, type Take, type TonePreset, type VersionInfo } from "./types";
 import Versions from "./Versions";
 
 const GAIN_MIN = -60;
@@ -49,7 +50,7 @@ export function addOps(ops: EditOp[], add: EditOp[]): EditOp[] {
       if (o.points.length) out.push(o);
       continue;
     }
-    if (o.op !== "eq") {
+    if (o.op !== "eq" && o.op !== "plugins") {
       if (vi < 0) out.push(o);
       else {
         const v = out[vi] as Extract<EditOp, { op: "volume" }>;
@@ -59,8 +60,9 @@ export function addOps(ops: EditOp[], add: EditOp[]): EditOp[] {
       }
       continue;
     }
-    const i = out.findIndex((x) => x.op === "eq");
-    if (i >= 0) out = out.map((x, n) => (n === i ? o : x)).filter((x, n) => n === i || x.op !== "eq");
+    // one EQ and one plugin chain per list, edited in place
+    const i = out.findIndex((x) => x.op === o.op);
+    if (i >= 0) out = out.map((x, n) => (n === i ? o : x)).filter((x, n) => n === i || x.op !== o.op);
     else if (vi < 0) out.push(o);
     else out.splice(vi, 0, o);
   }
@@ -69,6 +71,14 @@ export function addOps(ops: EditOp[], add: EditOp[]): EditOp[] {
 
 const withEq = (ops: EditOp[], eq: EqSettings | null): EditOp[] =>
   eq ? addOps(ops, [{ op: "eq", ...eq }]) : ops.filter((o) => o.op !== "eq");
+
+/** The edit list's plugin chain (E6f); like the EQ, one per list, edited in place. */
+const chainOf = (ops: EditOp[]): PluginSlot[] => {
+  const o = ops.find((x) => x.op === "plugins");
+  return o && o.op === "plugins" ? o.chain : [];
+};
+const withChain = (ops: EditOp[], chain: PluginSlot[]): EditOp[] =>
+  chain.length ? addOps(ops, [{ op: "plugins", chain }]) : ops.filter((o) => o.op !== "plugins");
 
 /** What the waveform and the player show: the edit preview or the master preview. */
 type Shown = { duration: number; peaks: [number, number][]; preview: string };
@@ -679,6 +689,15 @@ export default function Editor({
           <h4>{t.stems.title}</h4>
         </summary>
         <Stems take={take} variant={variant} ops={ops} disabled={!ready} onDone={onTakesChanged} />
+      </details>
+
+      <details className="tone-section">
+        <summary>
+          <h4>{t.plug.title}</h4>
+          <span className="muted small-text">{chainOf(ops).length ? opText({ op: "plugins", chain: chainOf(ops) }) || t.plug.allBypassed : t.plug.none}</span>
+        </summary>
+        <PluginChain value={chainOf(ops)} disabled={!ready} onChange={(c) => commit(withChain(ops, c))} />
+        <p className="muted small-text">{t.plug.editHint}</p>
       </details>
 
       <details className="tone-section" open={toneOpen} onToggle={(e) => setToneOpen(e.currentTarget.open)}>

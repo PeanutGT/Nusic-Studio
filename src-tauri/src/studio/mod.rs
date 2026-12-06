@@ -12,6 +12,7 @@ pub mod master;
 pub mod midi;
 pub mod mix;
 pub mod pipeline;
+pub mod plugins;
 pub mod plan;
 pub mod post;
 pub mod pyrandom;

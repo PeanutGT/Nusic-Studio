@@ -19,6 +19,8 @@ use super::post::automation::{self, Point};
 use super::post::eq::{self, EqSettings};
 use super::post::metronome;
 use super::midi::{self, MidiPart};
+use super::plugins;
+use crate::plugin_host::proto::Slot;
 use super::post::ops::{self, MasterStats};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -71,6 +73,9 @@ pub struct Track {
     /// A MIDI track (E6d) plays these notes through a SoundFont instead of clips.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi: Option<MidiPart>,
+    /// Third-party plugins (E6f) after the EQ, before the automation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<Slot>,
     /// Volume automation on the mix timeline, after the EQ and before gain and balance (E5).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automation: Vec<Point>,
@@ -159,6 +164,7 @@ pub fn validate(m: &Mix) -> Result<(), String> {
         if !t.automation.is_empty() {
             automation::validate(&t.automation).map_err(|e| format!("track {n}: {e}"))?;
         }
+        plugins::validate(&t.plugins).map_err(|e| format!("track {n}: {e}"))?;
         if let Some(p) = &t.midi {
             p.validate().map_err(|e| format!("track {n}: {e}"))?;
             if !t.clips.is_empty() {
@@ -315,20 +321,26 @@ pub fn mix_len(m: &Mix, srcs: &Sources, sr: u32) -> usize {
     clips.chain(midi).max().unwrap_or(0)
 }
 
-/// Add one track (clip gains, fades, crossfades, EQ, track gain and balance) into `out`.
-pub fn add_track(out: &mut [[f32; 2]], ti: usize, t: &Track, srcs: &Sources, sr: u32) {
+/// Add one track (clip gains, fades, crossfades, EQ, plugins, track gain and balance) into `out`.
+pub fn add_track(out: &mut [[f32; 2]], ti: usize, t: &Track, srcs: &Sources, sr: u32) -> Result<(), String> {
     let (bl, br) = balance(t.pan);
     let tg = db(t.gain_db);
     let eq = t.eq.as_ref().filter(|e| e.is_active());
-    if eq.is_none() && automation::is_flat(&t.automation) {
+    let plugs = plugins::is_active(&t.plugins);
+    if eq.is_none() && !plugs && automation::is_flat(&t.automation) {
         add_clips(out, ti, t, srcs, sr, (tg * bl, tg * br));
-        return;
+        return Ok(());
     }
-    // EQ and automation run over the whole track (filters carry over clip edges), then gain and balance.
+    // EQ, plugins and automation run over the whole track (effects carry over clip edges),
+    // then gain and balance.
     let mut track = vec![[0.0f32; 2]; out.len()];
     add_clips(&mut track, ti, t, srcs, sr, (1.0, 1.0));
     if let Some(e) = eq {
         eq::apply_frames(&mut track, sr, e);
+    }
+    if plugs {
+        let name = if t.name.is_empty() { format!("track {}", ti + 1) } else { t.name.clone() };
+        track = plugins::apply(&t.plugins, &Audio { sr, frames: track }).map_err(|e| format!("{name}: {e}"))?.frames;
     }
     automation::apply(&mut track, sr, &t.automation, 0.0);
     let (gl, gr) = (tg * bl, tg * br);
@@ -336,6 +348,7 @@ pub fn add_track(out: &mut [[f32; 2]], ti: usize, t: &Track, srcs: &Sources, sr:
         o[0] += s[0] * gl;
         o[1] += s[1] * gr;
     }
+    Ok(())
 }
 
 /// Add the clips of one track (clip gains, fades, crossfades), or its rendered MIDI, into `out`,
@@ -366,7 +379,7 @@ fn add_clips(out: &mut [[f32; 2]], ti: usize, t: &Track, srcs: &Sources, sr: u32
 pub fn render_track(m: &Mix, ti: usize, srcs: &Sources) -> Result<Audio, String> {
     let sr = sample_rate(m, srcs)?;
     let mut frames = vec![[0.0f32; 2]; mix_len(m, srcs, sr)];
-    add_track(&mut frames, ti, &m.tracks[ti], srcs, sr);
+    add_track(&mut frames, ti, &m.tracks[ti], srcs, sr)?;
     Ok(Audio { sr, frames })
 }
 
@@ -381,7 +394,7 @@ pub fn render_sum(m: &Mix, srcs: &Sources) -> Result<Audio, String> {
     let mut frames = vec![[0.0f32; 2]; n];
     for (ti, (t, on)) in m.tracks.iter().zip(audible(m)).enumerate() {
         if on {
-            add_track(&mut frames, ti, t, srcs, sr);
+            add_track(&mut frames, ti, t, srcs, sr)?;
         }
     }
     Ok(Audio { sr, frames })
@@ -759,7 +772,7 @@ mod tests {
     }
 
     fn track(clips: Vec<Clip>) -> Track {
-        Track { name: String::new(), gain_db: 0.0, pan: 0.0, mute: false, solo: false, eq: None, midi: None, automation: vec![], clips }
+        Track { name: String::new(), gain_db: 0.0, pan: 0.0, mute: false, solo: false, eq: None, midi: None, plugins: vec![], automation: vec![], clips }
     }
 
     fn mix(tracks: Vec<Track>) -> Mix {

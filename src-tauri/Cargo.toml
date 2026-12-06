@@ -26,6 +26,12 @@ symphonia = { version = "0.5", default-features = false, features = ["flac", "wa
 ebur128 = "0.1.11"
 hound = "3.5.1"
 cpal = "0.18"
+# E6f third-party plugins, loaded only in the plugin-host process
+clack-host = "0.2"
+clack-extensions = { version = "0.2", features = ["clack-host", "audio-ports", "gui", "latency", "log", "params", "render", "state", "thread-check"] }
+vst3 = "0.3"
+libloading = "0.8"
+base64 = "0.22"
 flacenc = "0.5.1"
 rustfft = "6.4.1"
 mp3lame-encoder = "0.3.0"

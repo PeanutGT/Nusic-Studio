@@ -1602,3 +1602,45 @@ button.ms.on {
 .rec-db {
   min-width: 6.5em;
 }
+
+/* ---- third-party plugins (E6f) ---- */
+.plugins {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.plugin-chain {
+  margin: 0;
+  padding-left: 1.6em;
+}
+.plugin-chain li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+}
+.plugin-chain li.bypassed strong {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+.plugin-chain .tag {
+  font-size: 0.8em;
+  padding: 0 5px;
+  border-radius: 3px;
+  border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent);
+}
+.plugin-chain .grow {
+  flex: 1;
+}
+.plugin-add {
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+}
+.plugin-add select {
+  max-width: 24em;
+}
+.plugin-failed {
+  margin: 0;
+  padding-left: 1.4em;
+}

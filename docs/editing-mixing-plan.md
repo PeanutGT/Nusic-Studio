@@ -104,6 +104,17 @@ E6f 的取捨（Peanut 2026-12-06 決定做完整第三方外掛）：外掛的�
 - **介面**：混音頁的錄音列有錄音／停止並保留／捨棄、計時、輸入音量表（dBFS，每 80 ms 更新，峰值緩降）、輸入裝置（可重新偵測）、聲道、疊錄、延遲補償；裝置、聲道、疊錄與延遲補償記在本機。裝置中途斷線時保留已錄到的部分。
 - **測試**：聲道轉換、重新取樣（長度、音高、位準、誤差）、切掉 0 之前、寫入作品（24-bit 讀回誤差 < 1e-6）都有單元測試；實際錄音要在有麥克風的電腦上跑 `NUSIC_TEST_RECORD=1 cargo test record -- --ignored`。
 
+## E6f 實作（2026-12，第一步：外掛主機與離線渲染）
+
+- **外掛主機行程**：第三方外掛不載入 app 本身，而是由同一個執行檔加 `--plugin-host` 參數啟動的子行程載入（`src-tauri/src/plugin_host/`），所以不必另外打包程式。app 端（`src-tauri/src/studio/plugins.rs`）第一次需要時才啟動它，行程結束後下一次請求會自動重開。兩邊用 stdin/stdout 傳 JSON 行，主機的回覆行都有固定前綴，外掛自己印到 stdout 的文字會被忽略；音訊用暫存檔交換（交錯立體聲 32-bit float）。
+- **CLAP** 用 clack-host（提供 log、latency、state、params、audio-ports 主機擴充，渲染前切到 offline 模式）。**VST3** 用 `vst3` 綁定（VST 3.8 起 SDK 為 MIT 授權），自己提供 `IHostApplication`、`IMessage`／`IAttributeList`（component 與 controller 互傳訊息用）、記憶體 `IBStream`，主匯流排設成立體聲（單聲道外掛就給單聲道），以 kOffline 模式處理；狀態存 component 與 controller 兩份，還原時 controller 也會收到 component 的狀態。
+- **確定性渲染**：每次渲染都重新載入外掛、還原該欄位存的狀態、以 1024 樣本區塊從頭處理整段，最後去掉外掛回報的延遲樣本數，所以輸出長度不變、和原音對齊，試聽與匯出得到相同結果。app 端依「鏈的內容＋輸入音訊」快取最近 12 次結果，調其他軌時不必重算。
+- **容錯**：掃描時某個檔案讓主機當掉，會把那個檔案列入略過清單後重新掃描（最多 12 次），並在結果中標示；渲染時當掉或逾時（60 秒＋每秒音訊 2 秒）只讓這次渲染失敗，錯誤訊息帶主機最後的輸出。
+- **掃描**：Windows 掃 `%COMMONPROGRAMFILES%\VST3`、`%COMMONPROGRAMFILES%\CLAP` 與 `%LOCALAPPDATA%\Programs\Common\VST3/CLAP`，可加入其他資料夾（往下找 4 層廠商資料夾）。結果存在 app 資料夾的 `plugins.json`。樂器外掛會列出但還不能用（只有效果）。
+- **用在哪裡**：混音每軌的 `tracks[].plugins`（EQ 之後、音量自動化之前），編輯器是編輯清單的 `{"op":"plugins","chain":[...]}`（和 EQ 一樣一份清單只有一個、原地修改）。每個欄位存格式、檔案、外掛 id、名稱、略過與外掛狀態（base64）。介面可加入、略過、調順序、移除。
+- **測試**：`src-tauri/tests/plugins` 是一個同時匯出 CLAP 與 VST3 的測試增益外掛（狀態＝增益、回報 64 樣本延遲）；`tests/plugin_host.rs` 端到端測掃描、兩種格式的狀態還原、延遲補償、串接、略過、外掛不存在、主機重開與編輯清單。CI（Windows）會先建這個外掛再跑。
+- **下一步（E6f-2）**：在主機行程開外掛自己的視窗（Windows HWND），調整後把狀態存回欄位。在那之前外掛使用預設設定。
+
 ## 待決事項
 
 1. ~~分軌用哪個模型、在 4GB 上的速度~~：demucs htdemucs，已在 MSI 實測（見 E5 實作）。

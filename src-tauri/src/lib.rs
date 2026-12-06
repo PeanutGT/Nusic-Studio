@@ -2,6 +2,7 @@ pub mod studio;
 pub mod engine;
 pub mod settings;
 pub mod setup;
+pub mod plugin_host;
 
 use engine::{Engine, EngineError, EngineStatus, Launch, gpu};
 use serde_json::{Value, json};
@@ -45,6 +46,8 @@ struct AppState {
     midi_cache: Arc<studio::midi::RenderCache>,
     soundfonts: Arc<studio::soundfont::SoundFonts>,
     recorder: Arc<studio::record::Recorder>,
+    /// Last plugin scan (E6f), with the extra folders it covered.
+    plugin_list: PathBuf,
 }
 
 fn lock_settings(s: &Mutex<Settings>) -> Settings {
@@ -551,6 +554,32 @@ async fn record_stop(state: State<'_, AppState>, input: studio::record::StopInpu
         .map_err(|e| EngineError::new("record", e, ""))
 }
 
+/// Plugins (E6f): the last scan, `{dirs, plugins, failed}` (empty before the first scan).
+#[tauri::command]
+fn plugin_list(state: State<'_, AppState>) -> Value {
+    studio::json::read_json(&state.plugin_list).ok().flatten().unwrap_or_else(|| serde_json::json!({"dirs": [], "plugins": [], "failed": []}))
+}
+
+/// Scan the standard VST3/CLAP folders plus `dirs` in the plugin host; progress comes as
+/// `plugin-event` events. The result is kept for `plugin_list`.
+#[tauri::command]
+async fn plugin_scan(state: State<'_, AppState>, dirs: Vec<String>) -> Result<Value, EngineError> {
+    let path = state.plugin_list.clone();
+    let host = studio::plugins::global().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let r = host.scan(&dirs)?;
+        let v = serde_json::json!({"dirs": dirs, "plugins": r.plugins, "failed": r.failed, "scanned": chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()});
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        studio::json::write_json(&path, &v).map_err(|e| e.to_string())?;
+        Ok(v)
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(|e: String| EngineError::new("plugin", e, ""))
+}
+
 /// SoundFonts for MIDI tracks (E6d): banks in the workspace folder and the default bank's download.
 #[tauri::command]
 async fn soundfont_status(state: State<'_, AppState>) -> Result<studio::soundfont::Status, EngineError> {
@@ -722,9 +751,18 @@ pub fn run() {
                 let _ = handle.emit("setup-status", view);
             });
             let setup_layout = setup::Layout { root: app.path().app_local_data_dir()?.join("engine") };
+            // third-party plugins run in this same executable started as the plugin host (E6f)
+            let host_cmd = vec![std::env::current_exe()?.into_os_string(), plugin_host::proto::HOST_ARG.into()];
+            let plugin_host = Arc::new(studio::plugins::PluginHost::new(host_cmd, app.path().app_cache_dir()?.join("plugin-io")));
+            let handle = app.handle().clone();
+            plugin_host.on_event(move |ev, data| {
+                let _ = handle.emit("plugin-event", serde_json::json!({"event": ev, "data": data}));
+            });
+            studio::plugins::set_global(plugin_host);
+            let plugin_list = app.path().app_data_dir()?.join("plugins.json");
             let preview_dir = app.path().app_cache_dir()?.join("preview");
             let _ = std::fs::remove_dir_all(&preview_dir); // previews are throwaway; start clean
-            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), mix_cache: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script, setup, setup_layout, stems: Default::default(), midi_cache: Default::default(), soundfonts: Default::default(), recorder: Default::default() });
+            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), mix_cache: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script, setup, setup_layout, stems: Default::default(), midi_cache: Default::default(), soundfonts: Default::default(), recorder: Default::default(), plugin_list });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -762,6 +800,8 @@ pub fn run() {
             record_start,
             record_status,
             record_stop,
+            plugin_list,
+            plugin_scan,
             midi_import,
             midi_export,
             mix_versions,
