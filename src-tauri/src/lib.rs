@@ -48,6 +48,8 @@ struct AppState {
     recorder: Arc<studio::record::Recorder>,
     /// Last plugin scan (E6f), with the extra folders it covered.
     plugin_list: PathBuf,
+    /// A second plugin host for plugin windows (E6f-2), so a window never waits for a render.
+    plugin_windows: Arc<studio::plugins::PluginHost>,
 }
 
 fn lock_settings(s: &Mutex<Settings>) -> Settings {
@@ -554,6 +556,25 @@ async fn record_stop(state: State<'_, AppState>, input: studio::record::StopInpu
         .map_err(|e| EngineError::new("record", e, ""))
 }
 
+/// Open a plugin's own window (E6f-2) under `key`; edits there come back as `plugin-window`
+/// events `{event: "state" | "closed", data: {key, state}}`, and `{event: "exited"}` if the
+/// window host ended.
+#[tauri::command]
+async fn plugin_open(state: State<'_, AppState>, key: String, slot: plugin_host::proto::Slot, title: String) -> Result<(), EngineError> {
+    let host = state.plugin_windows.clone();
+    tauri::async_runtime::spawn_blocking(move || host.open(&key, &slot, &title, false).map(|_| ()))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r)
+        .map_err(|e: String| EngineError::new("plugin", e, ""))
+}
+
+#[tauri::command]
+async fn plugin_close(state: State<'_, AppState>, key: String) -> Result<(), EngineError> {
+    let host = state.plugin_windows.clone();
+    tauri::async_runtime::spawn_blocking(move || host.close(&key)).await.map_err(|e| e.to_string()).and_then(|r| r).map_err(|e: String| EngineError::new("plugin", e, ""))
+}
+
 /// Plugins (E6f): the last scan, `{dirs, plugins, failed}` (empty before the first scan).
 #[tauri::command]
 fn plugin_list(state: State<'_, AppState>) -> Value {
@@ -753,16 +774,21 @@ pub fn run() {
             let setup_layout = setup::Layout { root: app.path().app_local_data_dir()?.join("engine") };
             // third-party plugins run in this same executable started as the plugin host (E6f)
             let host_cmd = vec![std::env::current_exe()?.into_os_string(), plugin_host::proto::HOST_ARG.into()];
-            let plugin_host = Arc::new(studio::plugins::PluginHost::new(host_cmd, app.path().app_cache_dir()?.join("plugin-io")));
+            let plugin_host = Arc::new(studio::plugins::PluginHost::new(host_cmd.clone(), app.path().app_cache_dir()?.join("plugin-io")));
             let handle = app.handle().clone();
             plugin_host.on_event(move |ev, data| {
                 let _ = handle.emit("plugin-event", serde_json::json!({"event": ev, "data": data}));
             });
             studio::plugins::set_global(plugin_host);
+            let plugin_windows = Arc::new(studio::plugins::PluginHost::new(host_cmd, app.path().app_cache_dir()?.join("plugin-io-windows")));
+            let handle = app.handle().clone();
+            plugin_windows.on_event(move |ev, data| {
+                let _ = handle.emit("plugin-window", serde_json::json!({"event": ev, "data": data}));
+            });
             let plugin_list = app.path().app_data_dir()?.join("plugins.json");
             let preview_dir = app.path().app_cache_dir()?.join("preview");
             let _ = std::fs::remove_dir_all(&preview_dir); // previews are throwaway; start clean
-            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), mix_cache: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script, setup, setup_layout, stems: Default::default(), midi_cache: Default::default(), soundfonts: Default::default(), recorder: Default::default(), plugin_list });
+            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), mix_cache: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script, setup, setup_layout, stems: Default::default(), midi_cache: Default::default(), soundfonts: Default::default(), recorder: Default::default(), plugin_list, plugin_windows });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -802,6 +828,8 @@ pub fn run() {
             record_stop,
             plugin_list,
             plugin_scan,
+            plugin_open,
+            plugin_close,
             midi_import,
             midi_export,
             mix_versions,

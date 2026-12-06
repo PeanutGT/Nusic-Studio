@@ -1251,7 +1251,7 @@ export default function Mixer({
                 />
                 <p className="muted small-text">{t.tone.trackHint}</p>
                 <h4>{t.plug.trackTitle(mix.tracks[selTrack].name || t.mix.defaultTrack(selTrack + 1))}</h4>
-                <PluginChain key={`plug${selTrack}`} value={mix.tracks[selTrack].plugins ?? []} onChange={(c) => track(selTrack, (x) => void (x.plugins = c))} />
+                <PluginChain key={`plug-${mix.id}-${selTrack}`} value={mix.tracks[selTrack].plugins ?? []} onChange={(c) => track(selTrack, (x) => void (x.plugins = c))} />
                 <p className="muted small-text">{t.plug.trackHint}</p>
               </div>
             )}

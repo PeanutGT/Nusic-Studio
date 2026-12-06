@@ -6,21 +6,23 @@
 //! controller, so the plugin's own window shows what the audio uses.
 
 use super::proto::{Format, PluginInfo};
-use super::Instance;
+use super::{Editor, Instance};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use vst3::Steinberg::Vst::{
-    AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, IAttributeList, IAttributeListTrait, IAudioProcessor, IAudioProcessorTrait,
+    AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, IComponentHandler, IComponentHandlerTrait, IParamValueQueue,
+    IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait, ParamID, ParamValue, ParameterInfo, RestartFlags_, IAttributeList, IAttributeListTrait, IAudioProcessor, IAudioProcessorTrait,
     IComponent, IComponentTrait, IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait, IHostApplication,
     IHostApplicationTrait, IMessage, IMessageTrait, MediaTypes_, ProcessContext, ProcessContext_::StatesAndFlags_, ProcessData, ProcessModes_,
     ProcessSetup, SpeakerArrangement, SymbolicSampleSizes_, TChar,
 };
 use vst3::Steinberg::{
     kInvalidArgument, kNoInterface, kResultFalse, kResultOk, kResultTrue, tresult, FIDString, FUnknown, IBStream, IBStreamTrait, IPluginBaseTrait,
-    IPluginFactory, IPluginFactory2, IPluginFactory2Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, TUID,
+    IPluginFactory, IPluginFactory2, IPluginFactory2Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, TUID, IPlugFrame, IPlugFrameTrait,
+    IPlugView, IPlugViewTrait, ViewRect, kPlatformTypeHWND,
 };
 use vst3::{Class, ComPtr, ComWrapper, Interface};
 
@@ -596,6 +598,24 @@ impl Instance for Vst3Instance {
     }
 
     fn process(&mut self, in_l: &mut [f32], in_r: &mut [f32], out_l: &mut [f32], out_r: &mut [f32]) -> Result<(), String> {
+        self.process_with(in_l, in_r, out_l, out_r, ptr::null_mut())
+    }
+
+    fn stop(&mut self) {
+        if self.active {
+            // SAFETY: matching the start calls.
+            unsafe {
+                self.processor.setProcessing(0);
+                self.component.setActive(0);
+            }
+            self.active = false;
+        }
+    }
+}
+
+impl Vst3Instance {
+    /// One block with parameter changes (`params` may be null).
+    fn process_with(&mut self, in_l: &mut [f32], in_r: &mut [f32], out_l: &mut [f32], out_r: &mut [f32], params: *mut IParameterChanges) -> Result<(), String> {
         let n = in_l.len();
         if let Some(main) = self.ins.first_mut() {
             match main.len() {
@@ -647,7 +667,7 @@ impl Instance for Vst3Instance {
             numOutputs: out_buses.len() as i32,
             inputs: if in_buses.is_empty() { ptr::null_mut() } else { in_buses.as_mut_ptr() },
             outputs: out_buses.as_mut_ptr(),
-            inputParameterChanges: ptr::null_mut(),
+            inputParameterChanges: params,
             outputParameterChanges: ptr::null_mut(),
             inputEvents: ptr::null_mut(),
             outputEvents: ptr::null_mut(),
@@ -669,17 +689,6 @@ impl Instance for Vst3Instance {
         out_r.copy_from_slice(&r[..n]);
         Ok(())
     }
-
-    fn stop(&mut self) {
-        if self.active {
-            // SAFETY: matching the start calls.
-            unsafe {
-                self.processor.setProcessing(0);
-                self.component.setActive(0);
-            }
-            self.active = false;
-        }
-    }
 }
 
 impl Drop for Vst3Instance {
@@ -697,6 +706,277 @@ impl Drop for Vst3Instance {
                 }
             }
             self.component.terminate();
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the plugin's window
+
+/// Receives what the plugin's window does to parameters.
+#[derive(Default)]
+struct Handler {
+    edits: RefCell<Vec<(ParamID, ParamValue)>>,
+    /// The plugin changed many values at once (e.g. a preset): send them all.
+    resync: Cell<bool>,
+}
+
+impl Class for Handler {
+    type Interfaces = (IComponentHandler,);
+}
+
+impl IComponentHandlerTrait for Handler {
+    unsafe fn beginEdit(&self, _id: ParamID) -> tresult {
+        kResultOk
+    }
+    unsafe fn performEdit(&self, id: ParamID, value: ParamValue) -> tresult {
+        self.edits.borrow_mut().push((id, value));
+        kResultOk
+    }
+    unsafe fn endEdit(&self, _id: ParamID) -> tresult {
+        kResultOk
+    }
+    unsafe fn restartComponent(&self, flags: i32) -> tresult {
+        if flags & RestartFlags_::kParamValuesChanged as i32 != 0 {
+            self.resync.set(true);
+        }
+        kResultOk
+    }
+}
+
+#[derive(Default)]
+struct Frame {
+    size: Cell<Option<(u32, u32)>>,
+}
+
+impl Class for Frame {
+    type Interfaces = (IPlugFrame,);
+}
+
+impl IPlugFrameTrait for Frame {
+    unsafe fn resizeView(&self, _view: *mut IPlugView, rect: *mut ViewRect) -> tresult {
+        if rect.is_null() {
+            return kInvalidArgument;
+        }
+        let r = unsafe { &*rect };
+        self.size.set(Some(((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32)));
+        kResultTrue
+    }
+}
+
+struct Queue {
+    id: ParamID,
+    points: RefCell<Vec<(i32, ParamValue)>>,
+}
+
+impl Class for Queue {
+    type Interfaces = (IParamValueQueue,);
+}
+
+impl IParamValueQueueTrait for Queue {
+    unsafe fn getParameterId(&self) -> ParamID {
+        self.id
+    }
+    unsafe fn getPointCount(&self) -> i32 {
+        self.points.borrow().len() as i32
+    }
+    unsafe fn getPoint(&self, index: i32, offset: *mut i32, value: *mut ParamValue) -> tresult {
+        let Some(&(o, v)) = self.points.borrow().get(index.max(0) as usize) else { return kInvalidArgument };
+        if offset.is_null() || value.is_null() {
+            return kInvalidArgument;
+        }
+        unsafe {
+            *offset = o;
+            *value = v;
+        }
+        kResultOk
+    }
+    unsafe fn addPoint(&self, offset: i32, value: ParamValue, index: *mut i32) -> tresult {
+        let mut p = self.points.borrow_mut();
+        p.push((offset, value));
+        if !index.is_null() {
+            unsafe { *index = p.len() as i32 - 1 };
+        }
+        kResultOk
+    }
+}
+
+#[derive(Default)]
+struct Changes {
+    queues: RefCell<Vec<ComWrapper<Queue>>>,
+}
+
+impl Class for Changes {
+    type Interfaces = (IParameterChanges,);
+}
+
+impl Changes {
+    fn queue(&self, id: ParamID) -> (i32, *mut IParamValueQueue) {
+        let mut q = self.queues.borrow_mut();
+        let i = match q.iter().position(|x| x.id == id) {
+            Some(i) => i,
+            None => {
+                q.push(ComWrapper::new(Queue { id, points: RefCell::new(vec![]) }));
+                q.len() - 1
+            }
+        };
+        (i as i32, q[i].as_com_ref::<IParamValueQueue>().map_or(ptr::null_mut(), |r| r.as_ptr()))
+    }
+
+    /// The latest value of `id`, at the start of the block.
+    fn set(&self, id: ParamID, value: ParamValue) {
+        let (i, _) = self.queue(id);
+        *self.queues.borrow()[i as usize].points.borrow_mut() = vec![(0, value)];
+    }
+}
+
+impl IParameterChangesTrait for Changes {
+    unsafe fn getParameterCount(&self) -> i32 {
+        self.queues.borrow().len() as i32
+    }
+    unsafe fn getParameterData(&self, index: i32) -> *mut IParamValueQueue {
+        self.queues.borrow().get(index.max(0) as usize).and_then(|q| q.as_com_ref::<IParamValueQueue>()).map_or(ptr::null_mut(), |r| r.as_ptr())
+    }
+    unsafe fn addParameterData(&self, id: *const ParamID, index: *mut i32) -> *mut IParamValueQueue {
+        if id.is_null() {
+            return ptr::null_mut();
+        }
+        let (i, q) = self.queue(unsafe { *id });
+        if !index.is_null() {
+            unsafe { *index = i };
+        }
+        q
+    }
+}
+
+/// Frames of silence processed to hand the window's edits to the audio side.
+const FLUSH: usize = 32;
+
+/// A VST3 plugin with its window. The processor runs (on silence) only to receive the edits
+/// made in the window, so the component state it saves is what a render will use.
+pub struct Vst3Editor {
+    view: Option<ComPtr<IPlugView>>,
+    frame: ComWrapper<Frame>,
+    handler: ComWrapper<Handler>,
+    inst: Vst3Instance,
+    bufs: [Vec<f32>; 4],
+}
+
+impl Vst3Editor {
+    pub fn load(path: &Path, id: &str, state: Option<&[u8]>) -> Result<Self, String> {
+        let mut inst = Vst3Instance::load(path, id)?;
+        if let Some(b) = state {
+            inst.load_state(b)?;
+        }
+        let handler = ComWrapper::new(Handler::default());
+        if let (Some(c), Some(h)) = (&inst.controller, handler.as_com_ref::<IComponentHandler>()) {
+            // SAFETY: the handler outlives the controller's use of it (cleared in Drop).
+            unsafe { c.setComponentHandler(h.as_ptr()) };
+        }
+        inst.start(48_000.0, FLUSH)?;
+        Ok(Self { view: None, frame: ComWrapper::new(Frame::default()), handler, inst, bufs: std::array::from_fn(|_| vec![0.0; FLUSH]) })
+    }
+
+    fn flush(&mut self) {
+        let edits = self.handler.edits.take();
+        let resync = self.handler.resync.replace(false);
+        if edits.is_empty() && !resync {
+            return;
+        }
+        let changes = ComWrapper::new(Changes::default());
+        if resync {
+            if let Some(c) = &self.inst.controller {
+                // SAFETY: plain queries on the initialized controller.
+                unsafe {
+                    for i in 0..c.getParameterCount() {
+                        let mut info: ParameterInfo = std::mem::zeroed();
+                        if c.getParameterInfo(i, &mut info) == kResultOk {
+                            changes.set(info.id, c.getParamNormalized(info.id));
+                        }
+                    }
+                }
+            }
+        }
+        for (id, v) in edits {
+            changes.set(id, v);
+        }
+        let Some(p) = changes.as_com_ref::<IParameterChanges>() else { return };
+        let [a, b, c, d] = &mut self.bufs;
+        for x in [&mut *a, &mut *b] {
+            x.fill(0.0);
+        }
+        if let Err(e) = self.inst.process_with(a, b, c, d, p.as_ptr()) {
+            eprintln!("vst3 window edits: {e}");
+        }
+    }
+}
+
+impl Editor for Vst3Editor {
+    fn save_state(&mut self) -> Result<Vec<u8>, String> {
+        self.flush();
+        self.inst.save_state()
+    }
+
+    fn attach(&mut self, parent: *mut c_void) -> Result<(u32, u32), String> {
+        let c = self.inst.controller.as_ref().ok_or("this plugin has no window")?;
+        // SAFETY: the view is created, framed and attached in the order the VST3 spec gives;
+        // `parent` stays alive until `detach` removes the view.
+        unsafe {
+            let view = ComPtr::from_raw(c.createView(c"editor".as_ptr())).ok_or("this plugin has no window")?;
+            if view.isPlatformTypeSupported(kPlatformTypeHWND) != kResultTrue {
+                return Err("this plugin's window cannot be embedded".into());
+            }
+            if let Some(f) = self.frame.as_com_ref::<IPlugFrame>() {
+                view.setFrame(f.as_ptr());
+            }
+            if view.attached(parent, kPlatformTypeHWND) != kResultOk {
+                view.setFrame(ptr::null_mut());
+                return Err("the plugin could not open its window".into());
+            }
+            let mut r: ViewRect = std::mem::zeroed();
+            view.getSize(&mut r);
+            self.view = Some(view);
+            Ok(((r.right - r.left).max(100) as u32, (r.bottom - r.top).max(60) as u32))
+        }
+    }
+
+    fn detach(&mut self) {
+        if let Some(v) = self.view.take() {
+            // SAFETY: undo `attach`.
+            unsafe {
+                v.removed();
+                v.setFrame(ptr::null_mut());
+            }
+        }
+    }
+
+    fn idle(&mut self) -> Option<(u32, u32)> {
+        self.flush();
+        let (w, h) = self.frame.size.take()?;
+        if let Some(v) = &self.view {
+            let mut r = ViewRect { left: 0, top: 0, right: w as i32, bottom: h as i32 };
+            // SAFETY: the attached view, told its new size.
+            unsafe { v.onSize(&mut r) };
+        }
+        Some((w, h))
+    }
+
+    fn set_param(&mut self, id: u32, value: f64) -> Result<(), String> {
+        let c = self.inst.controller.as_ref().ok_or("this plugin has no controller")?;
+        // SAFETY: what the plugin's own window does: set the value, tell the host.
+        unsafe {
+            c.setParamNormalized(id, value);
+        }
+        self.handler.edits.borrow_mut().push((id, value));
+        Ok(())
+    }
+}
+
+impl Drop for Vst3Editor {
+    fn drop(&mut self) {
+        self.detach();
+        if let Some(c) = &self.inst.controller {
+            // SAFETY: the controller stops using our handler.
+            unsafe { c.setComponentHandler(ptr::null_mut()) };
         }
     }
 }

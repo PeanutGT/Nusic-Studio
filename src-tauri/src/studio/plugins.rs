@@ -94,7 +94,7 @@ pub struct PluginHost {
     io_dir: PathBuf,
     proc: Mutex<Option<Proc>>,
     next: AtomicU64,
-    listener: Mutex<Option<Listener>>,
+    listener: Arc<Mutex<Option<Listener>>>,
     cache: Mutex<VecDeque<(u64, Arc<Audio>)>>,
     /// Serializes renders and scans: the host answers one request at a time anyway.
     busy: Mutex<()>,
@@ -126,10 +126,11 @@ pub fn apply(chain: &[Slot], a: &Audio) -> Result<Audio, String> {
 impl PluginHost {
     /// `cmd` starts the host, e.g. `[<this exe>, "--plugin-host"]`; audio files go to `io_dir`.
     pub fn new(cmd: Vec<OsString>, io_dir: PathBuf) -> Self {
-        Self { cmd, io_dir, proc: Mutex::new(None), next: AtomicU64::new(1), listener: Mutex::new(None), cache: Mutex::new(VecDeque::new()), busy: Mutex::new(()) }
+        Self { cmd, io_dir, proc: Mutex::new(None), next: AtomicU64::new(1), listener: Default::default(), cache: Mutex::new(VecDeque::new()), busy: Mutex::new(()) }
     }
 
-    /// Progress events (`scanning`, `rendering`) go here.
+    /// Progress events (`scanning`, `rendering`), window events (`state`, `closed`) and
+    /// `exited` (the host process ended) go here.
     pub fn on_event(&self, f: impl Fn(&str, &Value) + Send + Sync + 'static) {
         *lock(&self.listener) = Some(Box::new(f));
     }
@@ -158,7 +159,7 @@ impl PluginHost {
             t.push_back(line);
         };
         {
-            let (pending, alive, tail) = (pending.clone(), alive.clone(), tail.clone());
+            let (pending, alive, tail, listener) = (pending.clone(), alive.clone(), tail.clone(), self.listener.clone());
             std::thread::Builder::new()
                 .name("plugin-host-out".into())
                 .spawn(move || {
@@ -166,7 +167,13 @@ impl PluginHost {
                         let Ok(line) = line else { break };
                         match line.strip_prefix(MARK).and_then(|j| serde_json::from_str::<Reply>(j).ok()) {
                             Some(r) => {
-                                let Some(id) = r.id else { continue };
+                                let Some(id) = r.id else {
+                                    // not about a request: a plugin window's news
+                                    if let (Some(ev), Some(f)) = (r.event.as_deref(), lock(&listener).as_ref()) {
+                                        f(ev, &r.data.unwrap_or(Value::Null));
+                                    }
+                                    continue;
+                                };
                                 let done = r.event.is_none();
                                 let mut p = lock(&pending);
                                 if let Some(tx) = p.get(&id) {
@@ -181,6 +188,9 @@ impl PluginHost {
                     }
                     alive.store(false, Ordering::SeqCst);
                     lock(&pending).clear(); // waiting requests see the host is gone
+                    if let Some(f) = lock(&listener).as_ref() {
+                        f("exited", &Value::Null);
+                    }
                 })
                 .map_err(|e| e.to_string())?;
         }
@@ -309,6 +319,21 @@ impl PluginHost {
         }
         c.push_back((key, out.clone()));
         Ok(out)
+    }
+
+    /// Open the plugin's own window under `key` (see [`Request::Open`]); its state changes
+    /// come as `state` / `closed` events.
+    pub fn open(&self, key: &str, slot: &Slot, title: &str, headless: bool) -> Result<Value, String> {
+        validate(std::slice::from_ref(slot))?;
+        let req = Request::Open { key: key.into(), slot: slot.clone(), title: title.into(), headless };
+        self.request(req, Duration::from_secs(60)).map_err(|e| format!("plugin: {e}"))
+    }
+
+    pub fn close(&self, key: &str) -> Result<(), String> {
+        if lock(&self.proc).as_ref().is_none_or(|p| !p.alive.load(Ordering::SeqCst)) {
+            return Ok(()); // no host, no windows
+        }
+        self.request(Request::Close { key: key.into() }, Duration::from_secs(20)).map(|_| ()).map_err(|e| format!("plugin: {e}"))
     }
 
     /// Stop the host process (it starts again on the next request).

@@ -1,25 +1,55 @@
 //! CLAP plugins through clack-host.
 
 use super::proto::{Format, PluginInfo};
-use super::Instance;
+use super::{Editor, Instance};
 use clack_extensions::audio_ports::{AudioPortInfoBuffer, AudioPortRescanFlags, HostAudioPorts, HostAudioPortsImpl, PluginAudioPorts};
+use clack_extensions::gui::{GuiApiType, GuiConfiguration, GuiSize, HostGui, HostGuiImpl, PluginGui, Window};
 use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
 use clack_extensions::log::{HostLog, HostLogImpl, LogSeverity};
-use clack_extensions::params::{HostParams, HostParamsImplMainThread, HostParamsImplShared, ParamClearFlags, ParamRescanFlags};
+use clack_extensions::params::{HostParams, HostParamsImplMainThread, HostParamsImplShared, ParamClearFlags, ParamRescanFlags, PluginParams};
 use clack_extensions::render::{PluginRender, RenderMode};
 use clack_extensions::state::{HostState, HostStateImpl, PluginState};
+use clack_host::events::event_types::ParamValueEvent;
+use clack_host::events::Pckn;
 use clack_host::prelude::*;
-use std::ffi::CString;
+use std::ffi::{c_void, CString};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 pub struct NusicHost;
-pub struct Shared;
+/// What the plugin asked for from any thread; the main thread acts on it in `idle`.
+#[derive(Default)]
+pub struct Shared {
+    flush: AtomicBool,
+    callback: AtomicBool,
+    closed: AtomicBool,
+    /// Requested window size (width << 32 | height), 0 = none.
+    resize: AtomicU64,
+}
 pub struct Main;
 
 impl SharedHandler<'_> for Shared {
     fn request_restart(&self) {}
     fn request_process(&self) {}
-    fn request_callback(&self) {}
+    fn request_callback(&self) {
+        self.callback.store(true, Ordering::SeqCst);
+    }
+}
+impl HostGuiImpl for Shared {
+    fn resize_hints_changed(&self) {}
+    fn request_resize(&self, size: GuiSize) -> Result<(), HostError> {
+        self.resize.store(((size.width as u64) << 32) | size.height as u64, Ordering::SeqCst);
+        Ok(())
+    }
+    fn request_show(&self) -> Result<(), HostError> {
+        Ok(())
+    }
+    fn request_hide(&self) -> Result<(), HostError> {
+        Ok(())
+    }
+    fn closed(&self, _was_destroyed: bool) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
 }
 impl HostLogImpl for Shared {
     fn log(&self, severity: LogSeverity, message: &str) {
@@ -27,7 +57,9 @@ impl HostLogImpl for Shared {
     }
 }
 impl HostParamsImplShared for Shared {
-    fn request_flush(&self) {}
+    fn request_flush(&self) {
+        self.flush.store(true, Ordering::SeqCst);
+    }
 }
 impl MainThreadHandler<'_> for Main {}
 impl HostLatencyImpl for Main {
@@ -53,7 +85,7 @@ impl HostHandlers for NusicHost {
     type AudioProcessor<'a> = ();
 
     fn declare_extensions(builder: &mut HostExtensions<Self>, _: &Self::Shared<'_>) {
-        builder.register::<HostLog>().register::<HostLatency>().register::<HostState>().register::<HostParams>().register::<HostAudioPorts>();
+        builder.register::<HostLog>().register::<HostLatency>().register::<HostState>().register::<HostParams>().register::<HostAudioPorts>().register::<HostGui>();
     }
 }
 
@@ -113,7 +145,7 @@ impl ClapInstance {
     pub fn load(path: &Path, id: &str) -> Result<Self, String> {
         let entry = open(path)?;
         let cid = CString::new(id).map_err(|e| e.to_string())?;
-        let instance = PluginInstance::<NusicHost>::new(|_| Shared, |_| Main, &entry, &cid, &host_info()).map_err(|e| format!("cannot create {id}: {e}"))?;
+        let instance = PluginInstance::<NusicHost>::new(|_| Shared::default(), |_| Main, &entry, &cid, &host_info()).map_err(|e| format!("cannot create {id}: {e}"))?;
         Ok(Self {
             proc: None,
             instance,
@@ -241,5 +273,88 @@ impl Instance for ClapInstance {
 impl Drop for ClapInstance {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// A CLAP plugin with its own window. It stays inactive: edits made in the window reach the
+/// plugin through `params.flush`, which the plugin asks for.
+pub struct ClapEditor {
+    inst: ClapInstance,
+    gui: Option<PluginGui>,
+    /// Parameter changes to pass on with the next flush.
+    pending: EventBuffer,
+}
+
+impl ClapEditor {
+    pub fn load(path: &Path, id: &str, state: Option<&[u8]>) -> Result<Self, String> {
+        let mut inst = ClapInstance::load(path, id)?;
+        if let Some(b) = state {
+            inst.load_state(b)?;
+        }
+        Ok(Self { inst, gui: None, pending: EventBuffer::new() })
+    }
+
+    fn flush(&mut self) {
+        let mut out = EventBuffer::new();
+        let instance = &mut self.inst.instance;
+        let Some(mut h) = instance.inactive_plugin_handle() else { return };
+        if let Some(params) = h.get_extension::<PluginParams>() {
+            params.flush(&mut h, &InputEvents::from_buffer(&self.pending), &mut OutputEvents::from_buffer(&mut out));
+        }
+        self.pending.clear();
+    }
+}
+
+impl Editor for ClapEditor {
+    fn save_state(&mut self) -> Result<Vec<u8>, String> {
+        self.inst.save_state()
+    }
+
+    fn attach(&mut self, parent: *mut c_void) -> Result<(u32, u32), String> {
+        let h = self.inst.instance.plugin_handle();
+        let gui = h.get_extension::<PluginGui>().ok_or("this plugin has no window")?;
+        let config = GuiConfiguration { api_type: GuiApiType::WIN32, is_floating: false };
+        if !gui.is_api_supported(&h, config) {
+            return Err("this plugin's window cannot be embedded".into());
+        }
+        gui.create(&h, config).map_err(|e| format!("window: {e}"))?;
+        let _ = gui.set_scale(&h, 1.0);
+        let size = gui.get_size(&h).unwrap_or(GuiSize { width: 640, height: 400 });
+        // SAFETY: `parent` is the host's window, alive until `detach` destroys the view.
+        unsafe { gui.set_parent(&h, Window::from_generic_ptr(GuiApiType::WIN32, parent)) }.map_err(|e| format!("window: {e}"))?;
+        let _ = gui.show(&h);
+        self.gui = Some(gui);
+        Ok((size.width, size.height))
+    }
+
+    fn detach(&mut self) {
+        if let Some(gui) = self.gui.take() {
+            let h = self.inst.instance.plugin_handle();
+            let _ = gui.hide(&h);
+            gui.destroy(&h);
+        }
+    }
+
+    fn idle(&mut self) -> Option<(u32, u32)> {
+        let (callback, flush, resize) = self.inst.instance.access_shared_handler(|s| {
+            (s.callback.swap(false, Ordering::SeqCst), s.flush.swap(false, Ordering::SeqCst), s.resize.swap(0, Ordering::SeqCst))
+        });
+        if callback {
+            self.inst.instance.call_on_main_thread_callback();
+        }
+        if flush || !self.pending.is_empty() {
+            self.flush();
+        }
+        (resize != 0).then_some(((resize >> 32) as u32, resize as u32))
+    }
+
+    fn gone(&self) -> bool {
+        self.gui.is_some() && self.inst.instance.access_shared_handler(|s| s.closed.load(Ordering::SeqCst))
+    }
+
+    fn set_param(&mut self, id: u32, value: f64) -> Result<(), String> {
+        let id = ClapId::from_raw(id).ok_or("bad parameter id")?;
+        self.pending.push(&ParamValueEvent::new(0, id, Pckn::match_all(), value));
+        Ok(())
     }
 }

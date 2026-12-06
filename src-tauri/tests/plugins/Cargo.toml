@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 clack-plugin = "0.2"
-clack-extensions = { version = "0.2", features = ["clack-plugin", "state", "latency", "audio-ports"] }
+clack-extensions = { version = "0.2", features = ["clack-plugin", "state", "latency", "audio-ports", "params"] }
 vst3 = "0.3"
 
 [workspace]
