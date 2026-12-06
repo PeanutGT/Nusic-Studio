@@ -19,6 +19,7 @@ use super::post::automation::{self, Point};
 use super::post::effects::{self, Effects};
 use super::post::eq::{self, EqSettings};
 use super::post::metronome;
+use super::midi::{self, MidiPart};
 use super::post::ops::{self, MasterStats};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -71,6 +72,9 @@ pub struct Track {
     /// Built-in effects after the EQ (E6c).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fx: Option<Effects>,
+    /// A MIDI track (E6d) plays these notes through a SoundFont instead of clips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi: Option<MidiPart>,
     /// Volume automation on the mix timeline, after the EQ and before gain and balance (E5).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub automation: Vec<Point>,
@@ -161,6 +165,12 @@ pub fn validate(m: &Mix) -> Result<(), String> {
         }
         if !t.automation.is_empty() {
             automation::validate(&t.automation).map_err(|e| format!("track {n}: {e}"))?;
+        }
+        if let Some(p) = &t.midi {
+            p.validate().map_err(|e| format!("track {n}: {e}"))?;
+            if !t.clips.is_empty() {
+                return Err(format!("track {n}: a MIDI track cannot hold audio clips"));
+            }
         }
         if t.clips.len() > MAX_CLIPS_PER_TRACK {
             return Err(format!("track {n}: too many clips ({}, at most {MAX_CLIPS_PER_TRACK})", t.clips.len()));
@@ -274,8 +284,26 @@ fn fade_gain(p: &Placed, k: usize) -> f32 {
 /// The sources a mix needs, already decoded and edited, by (take, variant).
 pub type Sources = std::collections::HashMap<(String, i64), Arc<Audio>>;
 
+/// Sample rate of a mix that has only MIDI tracks.
+pub const MIDI_ONLY_SR: u32 = 48_000;
+
+/// The tempo MIDI notes are placed with: the mix's, or 120 BPM in 4/4 from 0 s.
+pub fn tempo_or_default(m: &Mix) -> Tempo {
+    m.tempo.clone().unwrap_or(Tempo { bpm: 120.0, beats_per_bar: 4, offset: 0.0 })
+}
+
+/// Where a MIDI track's rendered audio sits in `Sources` (never a take id: those have no `#`).
+pub fn midi_key(ti: usize) -> (String, i64) {
+    (format!("#midi-{ti}"), 0)
+}
+
+fn midi_src<'a>(srcs: &'a Sources, ti: usize, t: &Track) -> Option<&'a Arc<Audio>> {
+    t.midi.as_ref().and(srcs.get(&midi_key(ti)))
+}
+
 fn sample_rate(m: &Mix, srcs: &Sources) -> Result<u32, String> {
-    let mut rates = m.tracks.iter().flat_map(|t| &t.clips).filter_map(|c| srcs.get(&(c.take.clone(), c.variant))).map(|a| a.sr);
+    let midi = m.tracks.iter().enumerate().filter_map(|(ti, t)| midi_src(srcs, ti, t)).filter(|a| !a.is_empty()).map(|a| a.sr);
+    let mut rates = m.tracks.iter().flat_map(|t| &t.clips).filter_map(|c| srcs.get(&(c.take.clone(), c.variant))).map(|a| a.sr).chain(midi);
     let Some(sr) = rates.next() else { return Err("the mix has no clips to play".into()) };
     if let Some(other) = rates.find(|r| *r != sr) {
         return Err(format!("clips have different sample rates ({sr} Hz and {other} Hz)"));
@@ -289,28 +317,24 @@ fn src_lens(t: &Track, srcs: &Sources) -> Vec<Option<usize>> {
 
 /// Length in frames of the whole mix (every track, audible or not, so muting never moves the end).
 pub fn mix_len(m: &Mix, srcs: &Sources, sr: u32) -> usize {
-    m.tracks
-        .iter()
-        .flat_map(|t| place(t, sr, &src_lens(t, srcs)))
-        .flatten()
-        .map(|p| p.at + p.len)
-        .max()
-        .unwrap_or(0)
+    let clips = m.tracks.iter().flat_map(|t| place(t, sr, &src_lens(t, srcs))).flatten().map(|p| p.at + p.len);
+    let midi = m.tracks.iter().enumerate().filter_map(|(ti, t)| midi_src(srcs, ti, t)).map(|a| a.len());
+    clips.chain(midi).max().unwrap_or(0)
 }
 
 /// Add one track (clip gains, fades, crossfades, EQ, track gain and balance) into `out`.
-pub fn add_track(out: &mut [[f32; 2]], t: &Track, srcs: &Sources, sr: u32) {
+pub fn add_track(out: &mut [[f32; 2]], ti: usize, t: &Track, srcs: &Sources, sr: u32) {
     let (bl, br) = balance(t.pan);
     let tg = db(t.gain_db);
     let eq = t.eq.as_ref().filter(|e| e.is_active());
     let fx = t.fx.as_ref().filter(|f| f.is_active());
     if eq.is_none() && fx.is_none() && automation::is_flat(&t.automation) {
-        add_clips(out, t, srcs, sr, (tg * bl, tg * br));
+        add_clips(out, ti, t, srcs, sr, (tg * bl, tg * br));
         return;
     }
     // EQ and automation run over the whole track (filters carry over clip edges), then gain and balance.
     let mut track = vec![[0.0f32; 2]; out.len()];
-    add_clips(&mut track, t, srcs, sr, (1.0, 1.0));
+    add_clips(&mut track, ti, t, srcs, sr, (1.0, 1.0));
     if let Some(e) = eq {
         eq::apply_frames(&mut track, sr, e);
     }
@@ -325,8 +349,16 @@ pub fn add_track(out: &mut [[f32; 2]], t: &Track, srcs: &Sources, sr: u32) {
     }
 }
 
-/// Add the clips of one track (clip gains, fades, crossfades) into `out`, scaled by `(left, right)`.
-fn add_clips(out: &mut [[f32; 2]], t: &Track, srcs: &Sources, sr: u32, (left, right): (f32, f32)) {
+/// Add the clips of one track (clip gains, fades, crossfades), or its rendered MIDI, into `out`,
+/// scaled by `(left, right)`.
+fn add_clips(out: &mut [[f32; 2]], ti: usize, t: &Track, srcs: &Sources, sr: u32, (left, right): (f32, f32)) {
+    if let Some(a) = midi_src(srcs, ti, t) {
+        for (o, s) in out.iter_mut().zip(&a.frames) {
+            o[0] += s[0] * left;
+            o[1] += s[1] * right;
+        }
+        return;
+    }
     for (c, p) in t.clips.iter().zip(place(t, sr, &src_lens(t, srcs))) {
         let (Some(p), Some(src)) = (p, srcs.get(&(c.take.clone(), c.variant))) else { continue };
         let g = db(c.gain_db);
@@ -345,7 +377,7 @@ fn add_clips(out: &mut [[f32; 2]], t: &Track, srcs: &Sources, sr: u32, (left, ri
 pub fn render_track(m: &Mix, ti: usize, srcs: &Sources) -> Result<Audio, String> {
     let sr = sample_rate(m, srcs)?;
     let mut frames = vec![[0.0f32; 2]; mix_len(m, srcs, sr)];
-    add_track(&mut frames, &m.tracks[ti], srcs, sr);
+    add_track(&mut frames, ti, &m.tracks[ti], srcs, sr);
     Ok(Audio { sr, frames })
 }
 
@@ -358,9 +390,9 @@ pub fn render_sum(m: &Mix, srcs: &Sources) -> Result<Audio, String> {
         return Err(format!("the mix is longer than {} minutes", MAX_SECONDS / 60.0));
     }
     let mut frames = vec![[0.0f32; 2]; n];
-    for (t, on) in m.tracks.iter().zip(audible(m)) {
+    for (ti, (t, on)) in m.tracks.iter().zip(audible(m)).enumerate() {
         if on {
-            add_track(&mut frames, t, srcs, sr);
+            add_track(&mut frames, ti, t, srcs, sr);
         }
     }
     Ok(Audio { sr, frames })
@@ -490,6 +522,20 @@ pub fn mix_view(m: &Mix, srcs: &Sources, cfg: &Value, preview: (&Path, &str, u64
 }
 
 // ---- sources ----
+
+/// Render the MIDI tracks into `srcs` (at the clips' sample rate, or `MIDI_ONLY_SR`), through
+/// `cache`; `bank(name)` loads a SoundFont and is only called when a part has to be rendered.
+pub fn add_midi(m: &Mix, srcs: &mut Sources, cache: &midi::RenderCache, bank: impl Fn(Option<&str>) -> Result<Arc<rustysynth::SoundFont>, String>) -> Result<(), String> {
+    let sr = m.tracks.iter().flat_map(|t| &t.clips).find_map(|c| srcs.get(&(c.take.clone(), c.variant))).map_or(MIDI_ONLY_SR, |a| a.sr);
+    let tempo = tempo_or_default(m);
+    for (ti, t) in m.tracks.iter().enumerate() {
+        if let Some(p) = &t.midi {
+            let a = cache.get(p, &tempo, sr, || bank(p.soundfont.as_deref()))?;
+            srcs.insert(midi_key(ti), a);
+        }
+    }
+    Ok(())
+}
 
 /// Edited variants kept for the mixer, newest last, bounded by total frames so a mix of long
 /// takes does not hold every one in memory forever.
@@ -692,7 +738,7 @@ pub fn export(ws: &Path, m: &Mix, srcs: &Sources, cfg: &Value, input: &ExportInp
     if input.stems {
         for (ti, on) in audible(m).into_iter().enumerate() {
             let t = &m.tracks[ti];
-            if !on || t.clips.is_empty() {
+            if !on || (t.clips.is_empty() && midi_src(srcs, ti, t).is_none_or(|a| a.is_empty())) {
                 continue;
             }
             let a = render_track(m, ti, srcs)?;
@@ -724,7 +770,7 @@ mod tests {
     }
 
     fn track(clips: Vec<Clip>) -> Track {
-        Track { name: String::new(), gain_db: 0.0, pan: 0.0, mute: false, solo: false, eq: None, fx: None, automation: vec![], clips }
+        Track { name: String::new(), gain_db: 0.0, pan: 0.0, mute: false, solo: false, eq: None, fx: None, midi: None, automation: vec![], clips }
     }
 
     fn mix(tracks: Vec<Track>) -> Mix {
@@ -981,6 +1027,44 @@ mod tests {
         assert_eq!((clicked.peak_db, clicked.lufs), (plain.peak_db, plain.lufs), "readouts are of the mix alone");
         assert!(render_mix(&m, &s, &cfg).unwrap().0.frames.iter().all(|f| f[0] == 0.0), "export renders no click");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn midi_tracks_play_their_rendered_audio_and_are_checked() {
+        // a stand-in for the synth: the "rendered" MIDI of track 1 is a 1.5 s DC level
+        let mut s = srcs(&[("a", dc(1.0, 0.25))]);
+        let mut m = mix(vec![track(vec![clip("a", 0.0)]), track(vec![])]);
+        m.tracks[1].midi = Some(MidiPart::default());
+        s.insert(midi_key(1), dc(1.5, 0.5));
+        let out = render_sum(&m, &s).unwrap();
+        assert_eq!(out.len(), 1500, "the MIDI track's length counts");
+        assert_eq!(out.frames[500], [0.75, 0.75]);
+        assert_eq!(out.frames[1200], [0.5, 0.5]);
+        assert_eq!(render_track(&m, 1, &s).unwrap().frames[1200], [0.5, 0.5], "MIDI stems render too");
+        // only MIDI: its sample rate is the mix's
+        let only = mix(vec![Track { midi: Some(MidiPart::default()), ..track(vec![]) }]);
+        let mut s2 = Sources::new();
+        s2.insert(midi_key(0), dc(1.0, 0.1));
+        assert_eq!(render_sum(&only, &s2).unwrap().sr, SR);
+        // a MIDI track with clips, or a bad note, is refused
+        let mut bad = mix(vec![track(vec![clip("a", 0.0)])]);
+        bad.tracks[0].midi = Some(MidiPart::default());
+        assert!(validate(&bad).is_err());
+        let mut bad2 = mix(vec![track(vec![])]);
+        bad2.tracks[0].midi = Some(MidiPart { notes: vec![midi::Note { pitch: 200, start: 0.0, length: 1.0, velocity: 90 }], ..Default::default() });
+        assert!(validate(&bad2).is_err());
+    }
+
+    #[test]
+    fn add_midi_renders_through_the_cache_only_when_needed() {
+        let mut m = mix(vec![track(vec![])]);
+        m.tracks[0].midi = Some(MidiPart::default());
+        let mut s = Sources::new();
+        add_midi(&m, &mut s, &midi::RenderCache::default(), |_| Err("an empty part needs no bank".into())).unwrap();
+        assert!(s[&midi_key(0)].is_empty());
+        m.tracks[0].midi.as_mut().unwrap().notes.push(midi::Note { pitch: 60, start: 0.0, length: 1.0, velocity: 90 });
+        let e = add_midi(&m, &mut Sources::new(), &midi::RenderCache::default(), |_| Err("no bank".into())).unwrap_err();
+        assert_eq!(e, "no bank");
     }
 
     #[test]
