@@ -13,6 +13,8 @@ use super::post::audio::Audio;
 use super::post::automation::{self, Point};
 use super::post::effects::{self, Effects};
 use super::post::eq::{self, EqSettings};
+use super::plugins;
+use crate::plugin_host::proto::Slot;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -39,6 +41,8 @@ pub enum EditOp {
     /// Volume automation (milestone E5): a gain envelope over the track as it is at this point
     /// of the list (times are on that timeline).
     Volume { points: Vec<Point> },
+    /// Third-party plugins (E6f), in order, over the whole track as it is at this point.
+    Plugins { chain: Vec<Slot> },
 }
 
 fn check_range(start: f64, end: f64) -> Result<(), String> {
@@ -73,6 +77,7 @@ pub fn validate(ops: &[EditOp]) -> Result<(), String> {
             EditOp::Eq(e) => e.validate()?,
             EditOp::Fx(f) => f.validate()?,
             EditOp::Volume { points } => automation::validate(points)?,
+            EditOp::Plugins { chain } => plugins::validate(chain)?,
         }
     }
     Ok(())
@@ -129,6 +134,11 @@ pub fn render(src: &Audio, ops: &[EditOp]) -> Result<Audio, String> {
             EditOp::Eq(e) => eq::apply_frames(&mut frames, sr, e),
             EditOp::Fx(f) => effects::apply_frames(&mut frames, sr, f),
             EditOp::Volume { points } => automation::apply(&mut frames, sr, points, 0.0),
+            EditOp::Plugins { chain } => {
+                if plugins::is_active(chain) {
+                    frames = plugins::apply(chain, &Audio { sr, frames })?.frames;
+                }
+            }
         }
     }
     if frames.is_empty() {

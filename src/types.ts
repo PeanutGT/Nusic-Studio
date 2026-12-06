@@ -168,8 +168,8 @@ export type Take = {
   picked: number | null;
   /** Caption sent to ACE-Step. */
   caption?: string | null;
-  /** Set when the take was made from another one (E5: AI edit or stems). */
-  task?: AiTask | null;
+  /** Set when the take was made from another one (E5: AI edit or stems) or recorded (E6e). */
+  task?: AiTask | RecordTask | null;
 };
 
 /** What a take was made from (E5): repaint of a range, cover of a variant, or its stems. */
@@ -183,6 +183,9 @@ export type AiTask = {
   device?: string;
 };
 
+/** A take recorded from an input device (E6e). */
+export type RecordTask = { type: "record"; device: string; device_sample_rate: number };
+
 /** One non-destructive edit. Times are seconds on the timeline as it is when the op runs. */
 export type EditOp =
   | { op: "delete"; start: number; end: number }
@@ -192,7 +195,15 @@ export type EditOp =
   | { op: "gain"; db: number; start: number | null; end: number | null }
   | ({ op: "eq" } & EqSettings)
   | ({ op: "fx" } & Effects)
-  | { op: "volume"; points: AutoPoint[] };
+  | { op: "volume"; points: AutoPoint[] }
+  | { op: "plugins"; chain: PluginSlot[] };
+
+/** A third-party plugin (E6f) found by a scan. */
+export type PluginInfo = { format: "vst3" | "clap"; path: string; id: string; name: string; vendor: string; version: string; instrument: boolean };
+/** One plugin in an effect chain; `state` = the plugin's own saved settings (base64), null = its defaults. */
+export type PluginSlot = { format: "vst3" | "clap"; path: string; id: string; name: string; state?: string | null; bypass?: boolean };
+/** The last plugin scan: extra folders, plugins found, files that failed. */
+export type PluginList = { dirs: string[]; plugins: PluginInfo[]; failed: { path: string; error: string }[]; scanned?: string };
 
 /** A volume-automation point (E5): seconds on the timeline it runs on, level in dB (-60 .. +12). */
 export type AutoPoint = { t: number; db: number };
@@ -304,7 +315,19 @@ export type MixClip = {
   fade_in: number;
   fade_out: number;
 };
-export type MixTrack = { name: string; gain_db: number; pan: number; mute: boolean; solo: boolean; eq?: EqSettings | null; fx?: Effects | null; automation?: AutoPoint[]; clips: MixClip[] };
+export type MixTrack = { name: string; gain_db: number; pan: number; mute: boolean; solo: boolean; eq?: EqSettings | null; fx?: Effects | null; plugins?: PluginSlot[]; automation?: AutoPoint[]; midi?: MidiPart | null; clips: MixClip[] };
+/** A MIDI note (E6d): key 0–127, start and length in beats from the first bar. */
+export type MidiNote = { pitch: number; start: number; length: number; velocity: number };
+/** A MIDI track's instrument and notes (E6d); `soundfont` null = the default bank. */
+export type MidiPart = { program: number; drums: boolean; soundfont?: string | null; notes: MidiNote[] };
+export type SoundFontStatus = {
+  banks: { file: string; mb: number }[];
+  default_installed: boolean;
+  folder: string;
+  downloading: [number, number | null] | null;
+  error: string | null;
+};
+
 /** Tempo and meter of a mix (E6b); `offset` is where a bar starts, in seconds. */
 export type MixTempo = { bpm: number; beats_per_bar: number; offset: number };
 export type Mix = {
@@ -338,4 +361,29 @@ export function errorText(e: unknown): string {
     return [t.errors[err.code] ?? "", err.message].filter(Boolean).join(" ");
   }
   return String(e);
+}
+
+/** Recording (E6e): an input device of the system's audio host. */
+export interface RecDevice {
+  id: string;
+  name: string;
+  default: boolean;
+}
+export type RecChannels = "stereo" | "first" | "second";
+export interface RecStatus {
+  recording: boolean;
+  seconds: number;
+  peak_db: number | null;
+  full: boolean;
+  device: string;
+  sample_rate: number;
+  overdub: boolean;
+  error: string | null;
+}
+/** A kept recording: a new take, and where it belongs on the mix timeline. */
+export interface Recorded {
+  take_id: string;
+  variant: number;
+  seconds: number;
+  start: number;
 }

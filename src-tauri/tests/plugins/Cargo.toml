@@ -1,0 +1,17 @@
+# Test plugins for the plugin host (E6f). Not part of the app; built by hand for the
+# `plugin` tests:  cargo build --release --manifest-path src-tauri/tests/plugins/Cargo.toml
+[package]
+name = "nusic-test-plugins"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+clack-plugin = "0.2"
+clack-extensions = { version = "0.2", features = ["clack-plugin", "state", "latency", "audio-ports"] }
+vst3 = "0.3"
+
+[workspace]

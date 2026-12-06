@@ -6,6 +6,10 @@ import { eqSummary, isActive } from "./eq";
 import Versions from "./Versions";
 import { t } from "./i18n";
 import EffectsEditor, { fxActive, fxSummary } from "./Effects";
+
+import PianoRoll, { pickMidi, saveMidi, useSoundFonts } from "./PianoRoll";
+import PluginChain from "./Plugins";
+import Recorder from "./Recorder";
 import ToneEditor from "./Tone";
 import {
   errorText,
@@ -18,8 +22,10 @@ import {
   type MixTrack,
   type MixView,
   type Take,
+  type MidiPart,
   type MixTempo,
   type Musical,
+  type Recorded,
   type TonePreset,
   type VersionInfo,
 } from "./types";
@@ -34,7 +40,18 @@ const METERS = [2, 3, 4, 5, 6, 7, 12];
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 
 const newTrack = (n: number): MixTrack => ({ name: t.mix.defaultTrack(n), gain_db: 0, pan: 0, mute: false, solo: false, clips: [] });
-const hasClips = (m: Mix) => m.tracks.some((tr) => tr.clips.length > 0);
+const newMidiTrack = (n: number, part?: MidiPart, name?: string): MixTrack => ({
+  name: name || t.midi.defaultTrack(n),
+  gain_db: 0,
+  pan: 0,
+  mute: false,
+  solo: false,
+  clips: [],
+  midi: part ?? { program: 0, drums: false, notes: [] },
+});
+/** Anything to play: audio clips or MIDI notes. */
+const hasClips = (m: Mix) => m.tracks.some((tr) => tr.clips.length > 0 || (tr.midi?.notes.length ?? 0) > 0);
+const DEFAULT_TEMPO: MixTempo = { bpm: 120, beats_per_bar: 4, offset: 0 };
 const sameSource = (a: MixClip, b: MixClip) => a.take === b.take && a.variant === b.variant && a.offset === b.offset && a.length === b.length;
 
 type ClipRef = { track: number; clip: number };
@@ -42,6 +59,26 @@ type ClipRef = { track: number; clip: number };
 type Drag =
   | { kind: "lib"; take: string; variant: number; label: string; x: number; y: number; moved: boolean }
   | { kind: "clip"; ref: ClipRef; x0: number; start0: number; start: number; over: number; moved: boolean };
+
+/** A MIDI track's notes drawn small in its lane, on the mix timeline. */
+function MidiMini({ part, tempo, pps }: { part: MidiPart; tempo: MixTempo; pps: number }) {
+  if (!part.notes.length) return <span className="midi-empty small-text muted">{t.midi.tag}</span>;
+  const lo = Math.min(...part.notes.map((n) => n.pitch));
+  const hi = Math.max(...part.notes.map((n) => n.pitch));
+  const span = Math.max(12, hi - lo + 1);
+  const beat = 60 / tempo.bpm;
+  return (
+    <div className="midi-mini" aria-hidden>
+      {part.notes.map((n, i) => (
+        <span
+          key={i}
+          style={{ left: (tempo.offset + n.start * beat) * pps, width: Math.max(1, n.length * beat * pps), top: `${(1 - (n.pitch - lo + 1) / span) * 88 + 6}%` }}
+        />
+      ))}
+      <span className="midi-tag small-text">{t.midi.tag}</span>
+    </div>
+  );
+}
 
 /** Waveform of one clip with its fades shaded; `peaks` covers exactly what the clip plays. */
 function ClipWave({ view }: { view: MixClipView | null }) {
@@ -159,7 +196,18 @@ function Num({ id, value, min, max, step, onCommit }: { id: string; value: numbe
 }
 
 /** Arrange take variants on 1–8 tracks, balance them and export the mix and per-track stems. */
-export default function Mixer({ takes, presets, tones }: { takes: Take[]; presets: LoudnessPreset[]; tones: TonePreset[] }) {
+export default function Mixer({
+  takes,
+  presets,
+  tones,
+  onTakesChanged,
+}: {
+  takes: Take[];
+  presets: LoudnessPreset[];
+  tones: TonePreset[];
+  /** A new take was made here (a recording): the library should reload. */
+  onTakesChanged?: () => void;
+}) {
   const eqPanel = useRef<HTMLDivElement>(null);
   const [list, setList] = useState<MixSummary[] | null>(null);
   const [hist, setHist] = useState<{ stack: Mix[]; at: number; tag: string } | null>(null);
@@ -193,6 +241,9 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
   const [click, setClick] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [loopDraft, setLoopDraft] = useState<[number, number] | null>(null);
+  const [bankRev, setBankRev] = useState(0);
+  const bank = useSoundFonts(() => setBankRev((n) => n + 1));
+  const [note, setNote] = useState("");
   const rulerDrag = useRef<{ x0: number; s0: number; moved: boolean } | null>(null);
   const tempo = mix?.tempo ?? null;
   const beatLen = tempo ? 60 / tempo.bpm : 0;
@@ -319,7 +370,7 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
       }
     }, 250);
     return () => window.clearTimeout(timer);
-  }, [mix, click]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [mix, click, bankRev]); // eslint-disable-line react-hooks/exhaustive-deps
   // Keep the project list's names fresh.
   const mixName = mix?.name;
   useEffect(() => {
@@ -423,6 +474,41 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
       setDetecting(false);
     }
   };
+  /** Import a .mid: the selected empty MIDI track takes the first part, the rest get new tracks. */
+  const importMidi = async (ti: number) => {
+    try {
+      const r = await pickMidi();
+      if (!r || !mix) return;
+      let skipped = 0;
+      change((m) => {
+        const parts = [...r.parts];
+        const tr = m.tracks[ti];
+        if (tr?.midi && tr.midi.notes.length === 0 && parts.length) {
+          const [name, part] = parts.shift()!;
+          tr.midi = { ...part, soundfont: tr.midi.soundfont ?? null };
+          if (tr.name === t.midi.defaultTrack(ti + 1) || !tr.name) tr.name = name;
+        }
+        for (const [name, part] of parts) {
+          if (m.tracks.length >= MAX_TRACKS) skipped++;
+          else m.tracks.push(newMidiTrack(m.tracks.length + 1, part, name));
+        }
+        if (!m.tempo && r.bpm) m.tempo = { bpm: Math.round(r.bpm * 100) / 100, beats_per_bar: 4, offset: 0 };
+        return m;
+      });
+      setNote([t.midi.imported(r.parts.length, r.bpm), skipped ? t.midi.tooMany(skipped) : ""].filter(Boolean).join("；"));
+    } catch (e) {
+      setErr(errorText(e));
+    }
+  };
+  const exportMidi = async (ti: number) => {
+    const tr = mix?.tracks[ti];
+    if (!tr?.midi) return;
+    try {
+      if (await saveMidi(tr.midi, mix!.tempo ?? DEFAULT_TEMPO, tr.name)) setNote(t.midi.exported);
+    } catch (e) {
+      setErr(errorText(e));
+    }
+  };
   const setTempo = (patch: Partial<MixTempo> | null) =>
     change((m) => ({ ...m, tempo: patch === null ? null : { ...(m.tempo ?? { bpm: 120, beats_per_bar: 4, offset: 0 }), ...patch } }));
   const onLoaded = () => {
@@ -438,6 +524,10 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
   // ---- clips ----
   const addClip = (ti: number, take: string, variant: number, start: number | null) => {
     if (!mix) return;
+    if (mix.tracks[ti]?.midi) {
+      setErr(t.midi.noAudioOnMidi);
+      return;
+    }
     const s = start ?? Math.max(0, ...mix.tracks[ti].clips.map((c, ci) => c.start + clipLen(ti, ci)));
     change((m) => {
       m.tracks[ti].clips.push({ take, variant, start: snap(s), offset: 0, length: null, gain_db: 0, fade_in: 0, fade_out: 0 });
@@ -445,6 +535,37 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
     });
     setSelClip({ track: ti, clip: mix.tracks[ti].clips.length });
     setSelTrack(ti);
+  };
+  // ---- recording (E6e) ----
+  const recFrom = useRef(0);
+  /** The audio track a recording goes to: the selected one, else a new track (null = full). */
+  const recTarget = (m: Mix): number | null => (m.tracks[selTrack] && !m.tracks[selTrack].midi ? selTrack : m.tracks.length < MAX_TRACKS ? -1 : null);
+  /** A track whose clips would overlap [a, b) (overlapping clips crossfade, which an overdub must not). */
+  const busyAt = (ti: number, a: number, b: number) => mix!.tracks[ti].clips.some((c, ci) => c.start < b && a < c.start + clipLen(ti, ci));
+  const onRecorded = (r: Recorded) => {
+    if (!mix) return;
+    const start = Math.round(r.start * 1000) / 1000;
+    const end = start + r.seconds;
+    let target = recTarget(mix);
+    if (target !== null && target >= 0 && busyAt(target, start, end)) {
+      // the selected track already plays there: the next free audio track, else a new one
+      const free = mix.tracks.findIndex((tr, ti) => !tr.midi && !busyAt(ti, start, end));
+      target = free >= 0 ? free : mix.tracks.length < MAX_TRACKS ? -1 : target;
+    }
+    if (target === null) return setErr(t.rec.noTrack);
+    const ti = target < 0 ? mix.tracks.length : target;
+    const name = target < 0 ? t.mix.defaultTrack(ti + 1) : mix.tracks[ti].name;
+    change((m) => {
+      if (target < 0) m.tracks.push(newTrack(ti + 1));
+      // no snapping: the start is where the take was measured to belong
+      m.tracks[ti].clips.push({ take: r.take_id, variant: r.variant, start, offset: 0, length: null, gain_db: 0, fade_in: 0, fade_out: 0 });
+      return m;
+    });
+    setSelTrack(ti);
+    setSelClip({ track: ti, clip: target < 0 ? 0 : mix.tracks[ti].clips.length });
+    setPos((at.current = recFrom.current));
+    setNote(t.rec.done(fmtTime(r.seconds), name));
+    onTakesChanged?.();
   };
   const removeClip = (r: ClipRef) => {
     change((m) => {
@@ -456,6 +577,7 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
   /** Move a clip to the end of another track's list (or keep it on its own), optionally to a new start. */
   const moveClip = (r: ClipRef, to: number, start?: number) => {
     if (!mix) return;
+    if (mix.tracks[to]?.midi) to = r.track;
     change((m) => {
       const [c] = m.tracks[r.track].clips.splice(r.clip, 1);
       if (start !== undefined) c.start = start;
@@ -785,6 +907,22 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
                 <span className="muted">{t.mix.tempo.loopHint}</span>
               )}
             </div>
+            <Recorder
+              preview={view && view.mix === mix && !busy ? view.view.preview : null}
+              from={pos}
+              bpm={tempo?.bpm ?? null}
+              title={t.rec.takeTitle(mix.name)}
+              target={(() => {
+                const r = recTarget(mix);
+                return r === null ? null : r < 0 ? t.rec.newTrack : mix.tracks[r].name;
+              })()}
+              onStart={() => {
+                audio.current?.pause();
+                recFrom.current = pos;
+              }}
+              onProgress={(s) => setPos((at.current = recFrom.current + s))}
+              onDone={onRecorded}
+            />
             {v && (
               <div className="chips small-text">
                 {v.peak_db > 0 ? <span className="chip warn">{t.clipWarn(v.peak_db)}</span> : <span className="muted">{t.samplePeak(v.peak_db)}</span>}
@@ -892,6 +1030,17 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
                         FX
                       </button>
                       <button
+                        className={`ms${tr.plugins?.some((p) => !p.bypass) ? " on" : ""}`}
+                        title={tr.plugins?.length ? `${t.plug.trackButton}：${tr.plugins.map((p) => p.name).join("、")}` : t.plug.title}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelTrack(ti);
+                          eqPanel.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                        }}
+                      >
+                        P
+                      </button>
+                      <button
                         className={`ms${autoTrack === ti || tr.automation?.length ? " on" : ""}`}
                         aria-pressed={autoTrack === ti}
                         title={tr.automation?.length ? `${t.automation.trackOn}（${t.automation.points(tr.automation.length)}）` : t.automation.title}
@@ -952,6 +1101,7 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
                     }}
                   >
                     {loopShade("loop-region")}
+                    {tr.midi && <MidiMini part={tr.midi} tempo={mix.tempo ?? DEFAULT_TEMPO} pps={pps} />}
                     {tr.clips.map((c, ci) => {
                       const moving = drag?.kind === "clip" && drag.moved && drag.ref.track === ti && drag.ref.clip === ci;
                       const start = moving ? drag.start : c.start;
@@ -996,6 +1146,16 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
               <button disabled={mix.tracks.length >= MAX_TRACKS} onClick={() => change((m) => ({ ...m, tracks: [...m.tracks, newTrack(m.tracks.length + 1)] }))}>
                 {t.mix.addTrack}
               </button>
+              <button
+                disabled={mix.tracks.length >= MAX_TRACKS}
+                onClick={() => {
+                  change((m) => ({ ...m, tempo: m.tempo ?? DEFAULT_TEMPO, tracks: [...m.tracks, newMidiTrack(m.tracks.filter((x) => x.midi).length + 1)] }));
+                  setSelTrack(mix.tracks.length);
+                }}
+              >
+                {t.midi.addTrack}
+              </button>
+              {note && <span className="muted small-text">{note}</span>}
               <span className="muted small-text">{t.mix.maxTracks(MAX_TRACKS)}</span>
             </div>
             {autoTrack != null && mix.tracks[autoTrack] && (
@@ -1079,6 +1239,21 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
 
             {mix.tracks[selTrack] && (
               <div className="master" ref={eqPanel}>
+                {mix.tracks[selTrack].midi && (
+                  <>
+                    <h4>{t.midi.title(mix.tracks[selTrack].name || t.midi.defaultTrack(selTrack + 1))}</h4>
+                    <PianoRoll
+                      key={`roll${selTrack}`}
+                      part={mix.tracks[selTrack].midi!}
+                      tempo={mix.tempo ?? DEFAULT_TEMPO}
+                      pos={pos}
+                      bank={bank}
+                      onCommit={(p) => track(selTrack, (x) => void (x.midi = p))}
+                      onImport={() => importMidi(selTrack)}
+                      onExport={() => exportMidi(selTrack)}
+                    />
+                  </>
+                )}
                 <h4>{t.tone.trackTitle(mix.tracks[selTrack].name || t.mix.defaultTrack(selTrack + 1))}</h4>
                 <ToneEditor
                   key={selTrack}
@@ -1098,6 +1273,9 @@ export default function Mixer({ takes, presets, tones }: { takes: Take[]; preset
                   onCommit={(f) => track(selTrack, (x) => void (x.fx = f))}
                 />
                 <p className="muted small-text">{t.fx.trackHint}</p>
+                <h4>{t.plug.trackTitle(mix.tracks[selTrack].name || t.mix.defaultTrack(selTrack + 1))}</h4>
+                <PluginChain key={`plug-${mix.id}-${selTrack}`} value={mix.tracks[selTrack].plugins ?? []} onChange={(c) => track(selTrack, (x) => void (x.plugins = c))} />
+                <p className="muted small-text">{t.plug.trackHint}</p>
               </div>
             )}
 

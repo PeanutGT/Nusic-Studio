@@ -2,6 +2,7 @@ pub mod studio;
 pub mod engine;
 pub mod settings;
 pub mod setup;
+pub mod plugin_host;
 
 use engine::{Engine, EngineError, EngineStatus, Launch, gpu};
 use serde_json::{Value, json};
@@ -42,6 +43,11 @@ struct AppState {
     setup: setup::Setup,
     setup_layout: setup::Layout,
     stems: studio::stems::Stems,
+    midi_cache: Arc<studio::midi::RenderCache>,
+    soundfonts: Arc<studio::soundfont::SoundFonts>,
+    recorder: Arc<studio::record::Recorder>,
+    /// Last plugin scan (E6f), with the extra folders it covered.
+    plugin_list: PathBuf,
 }
 
 fn lock_settings(s: &Mutex<Settings>) -> Settings {
@@ -314,11 +320,28 @@ async fn master_preview(state: State<'_, AppState>, id: String, input: studio::m
 }
 
 /// Load (or reuse) the edited variants a mix plays (call off the async runtime: it decodes).
-fn mix_sources(lib: &Library, cache: &studio::mix::SourceCache, mix: &studio::mix::Mix) -> Result<studio::mix::Sources, String> {
-    studio::mix::load_sources(mix, cache, |take, variant| {
-        let t = lib.get(take)?;
-        Some((variant_path(&t, variant).ok()?, PathBuf::from(t["dir"].as_str()?)))
-    })
+/// What rendering a mix needs besides the mix: the library, decoded clips, rendered MIDI, banks.
+struct MixDeps {
+    lib: Library,
+    cache: Arc<studio::mix::SourceCache>,
+    midi: Arc<studio::midi::RenderCache>,
+    soundfonts: Arc<studio::soundfont::SoundFonts>,
+    ws: PathBuf,
+}
+
+impl MixDeps {
+    fn of(state: &State<'_, AppState>) -> Result<Self, EngineError> {
+        Ok(Self { lib: state.library()?, cache: state.mix_cache.clone(), midi: state.midi_cache.clone(), soundfonts: state.soundfonts.clone(), ws: state.ws() })
+    }
+
+    fn sources(&self, mix: &studio::mix::Mix) -> Result<studio::mix::Sources, String> {
+        let mut srcs = studio::mix::load_sources(mix, &self.cache, |take, variant| {
+            let t = self.lib.get(take)?;
+            Some((variant_path(&t, variant).ok()?, PathBuf::from(t["dir"].as_str()?)))
+        })?;
+        studio::mix::add_midi(mix, &mut srcs, &self.midi, |name| self.soundfonts.get(&self.ws, name))?;
+        Ok(srcs)
+    }
 }
 
 /// Saved mixes (E3), newest first.
@@ -479,10 +502,10 @@ async fn mix_render(state: State<'_, AppState>, mix: studio::mix::Mix, click: Op
     let ws = state.ws();
     let mix = studio::mix::save(&ws, &mix).map_err(|e| EngineError::new("mix", e, ""))?;
     let rev = state.edit_rev.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-    let (studio, preview_dir, lib, cache) = (state.studio.clone(), state.preview_dir.clone(), state.library()?, state.mix_cache.clone());
+    let (studio, preview_dir, deps) = (state.studio.clone(), state.preview_dir.clone(), MixDeps::of(&state)?);
     tauri::async_runtime::spawn_blocking(move || {
         let (cfg, _) = studio.config(&ws)?;
-        let srcs = mix_sources(&lib, &cache, &mix)?;
+        let srcs = deps.sources(&mix)?;
         studio::mix::mix_view(&mix, &srcs, &cfg, (&preview_dir, &format!("{}-mix", mix.id), rev), click.unwrap_or(false))
     })
     .await
@@ -495,15 +518,118 @@ async fn mix_render(state: State<'_, AppState>, mix: studio::mix::Mix, click: Op
 async fn mix_export(state: State<'_, AppState>, mix: studio::mix::Mix, input: studio::mix::ExportInput) -> Result<Value, EngineError> {
     let ws = state.ws();
     let mix = studio::mix::save(&ws, &mix).map_err(|e| EngineError::new("mix", e, ""))?;
-    let (studio, lib, cache) = (state.studio.clone(), state.library()?, state.mix_cache.clone());
+    let (studio, deps) = (state.studio.clone(), MixDeps::of(&state)?);
     tauri::async_runtime::spawn_blocking(move || {
         let (cfg, _) = studio.config(&ws)?;
-        let srcs = mix_sources(&lib, &cache, &mix)?;
+        let srcs = deps.sources(&mix)?;
         studio::mix::export(&ws, &mix, &srcs, &cfg, &input)
     })
     .await
     .map_err(|e| err(e.to_string()))?
     .map_err(|e| EngineError::new("mix", e, ""))
+}
+
+/// Recording (E6e): input devices of the system's default audio host.
+#[tauri::command]
+async fn record_devices() -> Result<Vec<studio::record::Device>, EngineError> {
+    let rec = |e: String| EngineError::new("record", e, "");
+    tauri::async_runtime::spawn_blocking(studio::record::devices).await.map_err(|e| err(e.to_string()))?.map_err(rec)
+}
+
+/// Start recording; with `play`, the given mix preview plays from `from` (overdub).
+/// Only files in the preview folder can be played.
+#[tauri::command]
+async fn record_start(state: State<'_, AppState>, input: studio::record::StartInput) -> Result<studio::record::Status, EngineError> {
+    let rec = |e: String| EngineError::new("record", e, "");
+    let play = match &input.play {
+        Some(p) => {
+            let dir = state.preview_dir.canonicalize().map_err(|e| rec(e.to_string()))?;
+            let path = p.canonicalize().map_err(|e| rec(format!("{}: {e}", p.display())))?;
+            if !path.starts_with(&dir) {
+                return Err(rec("only mix previews can be played while recording".into()));
+            }
+            Some(state.edit_cache.decode(&path).map_err(rec)?)
+        }
+        None => None,
+    };
+    let recorder = state.recorder.clone();
+    tauri::async_runtime::spawn_blocking(move || recorder.start(input, play)).await.map_err(|e| err(e.to_string()))?.map_err(rec)
+}
+
+#[tauri::command]
+fn record_status(state: State<'_, AppState>) -> studio::record::Status {
+    state.recorder.status()
+}
+
+/// Stop recording. Kept recordings become a new take; the answer says where it goes in the mix.
+#[tauri::command]
+async fn record_stop(state: State<'_, AppState>, input: studio::record::StopInput) -> Result<Option<studio::record::Recorded>, EngineError> {
+    let lib = state.library()?;
+    let recorder = state.recorder.clone();
+    tauri::async_runtime::spawn_blocking(move || recorder.stop(&lib.out_root, &input))
+        .await
+        .map_err(|e| err(e.to_string()))?
+        .map_err(|e| EngineError::new("record", e, ""))
+}
+
+/// Plugins (E6f): the last scan, `{dirs, plugins, failed}` (empty before the first scan).
+#[tauri::command]
+fn plugin_list(state: State<'_, AppState>) -> Value {
+    studio::json::read_json(&state.plugin_list).ok().flatten().unwrap_or_else(|| serde_json::json!({"dirs": [], "plugins": [], "failed": []}))
+}
+
+/// Scan the standard VST3/CLAP folders plus `dirs` in the plugin host; progress comes as
+/// `plugin-event` events. The result is kept for `plugin_list`.
+#[tauri::command]
+async fn plugin_scan(state: State<'_, AppState>, dirs: Vec<String>) -> Result<Value, EngineError> {
+    let path = state.plugin_list.clone();
+    let host = studio::plugins::global().map_err(err)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let r = host.scan(&dirs)?;
+        let v = serde_json::json!({"dirs": dirs, "plugins": r.plugins, "failed": r.failed, "scanned": chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()});
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        studio::json::write_json(&path, &v).map_err(|e| e.to_string())?;
+        Ok(v)
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(|e: String| EngineError::new("plugin", e, ""))
+}
+
+/// SoundFonts for MIDI tracks (E6d): banks in the workspace folder and the default bank's download.
+#[tauri::command]
+async fn soundfont_status(state: State<'_, AppState>) -> Result<studio::soundfont::Status, EngineError> {
+    Ok(state.soundfonts.status(&state.ws()))
+}
+
+/// Start downloading the default bank (about 32 MB); progress shows in `soundfont_status`.
+#[tauri::command]
+async fn soundfont_install(state: State<'_, AppState>) -> Result<(), EngineError> {
+    if state.soundfonts.is_downloading() {
+        return Ok(());
+    }
+    let (sfs, ws) = (state.soundfonts.clone(), state.ws());
+    std::thread::spawn(move || {
+        let _ = sfs.install(&ws, studio::soundfont::DEFAULT_URL);
+    });
+    Ok(())
+}
+
+/// Read a `.mid` file into parts (one per track and channel with notes) and its tempo.
+#[tauri::command]
+async fn midi_import(path: String) -> Result<studio::midi::Imported, EngineError> {
+    let bytes = std::fs::read(&path).map_err(|e| err(format!("cannot read {path}: {e}")))?;
+    studio::midi::import(&bytes).map_err(|e| EngineError::new("midi", e, ""))
+}
+
+/// Write one MIDI part as a `.mid` file at the mix tempo.
+#[tauri::command]
+async fn midi_export(part: studio::midi::MidiPart, tempo: Option<studio::mix::Tempo>, path: String) -> Result<(), EngineError> {
+    let tempo = tempo.unwrap_or(studio::mix::Tempo { bpm: 120.0, beats_per_bar: 4, offset: 0.0 });
+    let bytes = studio::midi::export(&part, &tempo).map_err(|e| EngineError::new("midi", e, ""))?;
+    std::fs::write(&path, bytes).map_err(|e| err(format!("cannot write {path}: {e}")))
 }
 
 #[tauri::command]
@@ -643,9 +769,18 @@ pub fn run() {
                 let _ = handle.emit("setup-status", view);
             });
             let setup_layout = setup::Layout { root: app.path().app_local_data_dir()?.join("engine") };
+            // third-party plugins run in this same executable started as the plugin host (E6f)
+            let host_cmd = vec![std::env::current_exe()?.into_os_string(), plugin_host::proto::HOST_ARG.into()];
+            let plugin_host = Arc::new(studio::plugins::PluginHost::new(host_cmd, app.path().app_cache_dir()?.join("plugin-io")));
+            let handle = app.handle().clone();
+            plugin_host.on_event(move |ev, data| {
+                let _ = handle.emit("plugin-event", serde_json::json!({"event": ev, "data": data}));
+            });
+            studio::plugins::set_global(plugin_host);
+            let plugin_list = app.path().app_data_dir()?.join("plugins.json");
             let preview_dir = app.path().app_cache_dir()?.join("preview");
             let _ = std::fs::remove_dir_all(&preview_dir); // previews are throwaway; start clean
-            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), mix_cache: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script, setup, setup_layout, stems: Default::default() });
+            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), mix_cache: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script, setup, setup_layout, stems: Default::default(), midi_cache: Default::default(), soundfonts: Default::default(), recorder: Default::default(), plugin_list });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -678,6 +813,16 @@ pub fn run() {
             mix_delete,
             mix_render,
             mix_export,
+            soundfont_status,
+            soundfont_install,
+            record_devices,
+            record_start,
+            record_status,
+            record_stop,
+            plugin_list,
+            plugin_scan,
+            midi_import,
+            midi_export,
             mix_versions,
             mix_save_version,
             mix_version,

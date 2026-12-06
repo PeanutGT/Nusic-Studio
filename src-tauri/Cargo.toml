@@ -25,6 +25,13 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 symphonia = { version = "0.5", default-features = false, features = ["flac", "wav", "pcm", "mp3", "ogg", "vorbis"] }
 ebur128 = "0.1.11"
 hound = "3.5.1"
+cpal = "0.18"
+# E6f third-party plugins, loaded only in the plugin-host process
+clack-host = "0.2"
+clack-extensions = { version = "0.2", features = ["clack-host", "audio-ports", "gui", "latency", "log", "params", "render", "state", "thread-check"] }
+vst3 = "0.3"
+libloading = "0.8"
+base64 = "0.22"
 flacenc = "0.5.1"
 rustfft = "6.4.1"
 mp3lame-encoder = "0.3.0"
@@ -34,6 +41,8 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+rustysynth = "1.3"
+midly = { version = "0.5", default-features = false, features = ["std", "alloc"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Storage_FileSystem"] }

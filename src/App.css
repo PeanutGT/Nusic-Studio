@@ -1464,3 +1464,215 @@ button.ms.on {
 .fx input[type="range"] {
   accent-color: var(--accent);
 }
+
+/* MIDI tracks and piano roll (E6d) */
+.midi-mini {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.midi-mini > span:not(.midi-tag) {
+  position: absolute;
+  height: 3px;
+  border-radius: 1px;
+  background: var(--accent);
+  opacity: 0.8;
+}
+.midi-tag,
+.midi-empty {
+  position: absolute;
+  right: 6px;
+  top: 4px;
+  color: var(--muted);
+}
+.roll {
+  --grid-bar: color-mix(in srgb, var(--fg) 22%, transparent);
+  --grid-beat: color-mix(in srgb, var(--fg) 10%, transparent);
+  --grid-sub: color-mix(in srgb, var(--fg) 5%, transparent);
+  margin-bottom: 12px;
+}
+.roll-tools {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.roll-tools input[type="range"] {
+  width: 90px;
+  accent-color: var(--accent);
+}
+.roll-bank {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+  padding: 8px 10px;
+  margin: 4px 0 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.roll-view {
+  display: flex;
+  height: 300px;
+  overflow: auto;
+  margin: 6px 0;
+  border: 1px solid color-mix(in srgb, var(--fg) 12%, transparent);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.roll-keys {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  flex: 0 0 44px;
+  background: var(--bg);
+  border-right: 1px solid color-mix(in srgb, var(--fg) 15%, transparent);
+}
+.roll-key {
+  box-sizing: border-box;
+  font-size: 9px;
+  line-height: 12px;
+  padding-left: 4px;
+  color: var(--muted);
+  border-bottom: 1px solid color-mix(in srgb, var(--fg) 5%, transparent);
+}
+.roll-key.black {
+  background: color-mix(in srgb, var(--fg) 14%, transparent);
+}
+.roll-area {
+  position: relative;
+  flex: 0 0 auto;
+  background-repeat: repeat-x;
+  cursor: crosshair;
+  touch-action: none;
+}
+.roll-area:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.roll-row.black {
+  position: absolute;
+  left: 0;
+  right: 0;
+  background: color-mix(in srgb, var(--fg) 5%, transparent);
+  pointer-events: none;
+}
+.roll-note {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 2px;
+  background: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--fg) 40%, transparent);
+  cursor: grab;
+}
+.roll-note.on {
+  outline: 2px solid var(--fg);
+  z-index: 1;
+}
+.roll-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--accent);
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+/* ---- recording (E6e) ---- */
+.rec {
+  margin: 2px 0 6px;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--fg) 12%, transparent);
+  border-radius: 6px;
+}
+.rec-row {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+}
+.rec-row input[type="number"] {
+  width: 5em;
+}
+.rec-dot {
+  display: inline-block;
+  width: 0.7em;
+  height: 0.7em;
+  border-radius: 50%;
+  background: #d33;
+  vertical-align: -0.05em;
+}
+.rec-go:disabled .rec-dot {
+  background: var(--muted);
+}
+.rec button.rec-stop {
+  background: #c62f2f;
+  border-color: #c62f2f;
+  color: #fff;
+}
+.rec select {
+  max-width: 18em;
+}
+.rec-meter {
+  position: relative;
+  display: inline-block;
+  width: 120px;
+  height: 8px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+  overflow: hidden;
+}
+.rec-meter > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: linear-gradient(90deg, #3a3 0 70%, #cc3 70% 90%, #d33 90%);
+  background-size: 120px 100%;
+  transition: width 60ms linear;
+}
+.rec-meter.hot {
+  outline: 1px solid #d33;
+}
+.rec-db {
+  min-width: 6.5em;
+}
+
+/* ---- third-party plugins (E6f) ---- */
+.plugins {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.plugin-chain {
+  margin: 0;
+  padding-left: 1.6em;
+}
+.plugin-chain li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+}
+.plugin-chain li.bypassed strong {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+.plugin-chain .tag {
+  font-size: 0.8em;
+  padding: 0 5px;
+  border-radius: 3px;
+  border: 1px solid color-mix(in srgb, var(--fg) 25%, transparent);
+}
+.plugin-chain .grow {
+  flex: 1;
+}
+.plugin-add {
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+}
+.plugin-add select {
+  max-width: 24em;
+}
+.plugin-failed {
+  margin: 0;
+  padding-left: 1.4em;
+}
