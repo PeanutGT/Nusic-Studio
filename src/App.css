@@ -1337,6 +1337,7 @@ button.ms.on {
 }
 .lane > .auto-lane {
   z-index: 3;
+}
 /* Saved versions (E5) */
 .mix-versions {
   margin: 0 0 12px;
@@ -1389,6 +1390,7 @@ button.ms.on {
 .ai-edit .row.tools .field {
   flex-direction: row;
   align-items: center;
+}
 /* Stem separation (E5) */
 .stems progress {
   width: min(100%, 360px);
@@ -1404,4 +1406,26 @@ button.ms.on {
 .stems .row.tools .field {
   flex-direction: row;
   align-items: center;
+}
+
+/* built-in effects (E6c) */
+.fx {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 8px 20px;
+  margin: 6px 0;
+}
+.fx-unit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fx-head {
+  margin-bottom: 2px;
+}
+.fx-param {
+  grid-template-columns: 5.5em minmax(80px, 1fr) 5.5em;
+}
+.fx input[type="range"] {
+  accent-color: var(--accent);
 }
