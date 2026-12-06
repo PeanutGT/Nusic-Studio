@@ -555,6 +555,26 @@ async fn transcribe_start(state: State<'_, AppState>, input: studio::transcribe:
     state.transcriber.start(job).map_err(|e| EngineError::new("transcribe", e, ""))
 }
 
+/// The last transcription of a take (what it measured), if it has one.
+#[tauri::command]
+async fn transcribe_last(state: State<'_, AppState>, id: String) -> Result<Option<Value>, EngineError> {
+    let take = state.library()?.get(&id).ok_or_else(|| err(format!("unknown take '{id}'")))?;
+    Ok(studio::transcribe::last_run(&take).map(|(_, summary)| summary))
+}
+
+/// Tidy the last transcription's notes again (snap to a grid…) into a new mix, without the models.
+#[tauri::command]
+async fn transcribe_rebuild(state: State<'_, AppState>, id: String, tidy: studio::transcribe::Tidy) -> Result<Value, EngineError> {
+    let take = state.library()?.get(&id).ok_or_else(|| err(format!("unknown take '{id}'")))?;
+    let (run, _) = studio::transcribe::last_run(&take).ok_or_else(|| EngineError::new("transcribe", "this take has not been transcribed yet", ""))?;
+    let ws = state.ws();
+    tauri::async_runtime::spawn_blocking(move || studio::transcribe::assemble(&ws, &take, &run, &tidy))
+        .await
+        .map_err(|e| err(e.to_string()))?
+        .map(|(_, summary)| summary)
+        .map_err(|e| EngineError::new("transcribe", e, ""))
+}
+
 #[tauri::command]
 fn transcribe_cancel(state: State<AppState>) {
     state.transcriber.cancel();
@@ -712,6 +732,15 @@ async fn midi_import(path: String) -> Result<studio::midi::Imported, EngineError
 async fn midi_export(part: studio::midi::MidiPart, tempo: Option<studio::mix::Tempo>, path: String) -> Result<(), EngineError> {
     let tempo = tempo.unwrap_or(studio::mix::Tempo { bpm: 120.0, beats_per_bar: 4, offset: 0.0 });
     let bytes = studio::midi::export(&part, &tempo).map_err(|e| EngineError::new("midi", e, ""))?;
+    std::fs::write(&path, bytes).map_err(|e| err(format!("cannot write {path}: {e}")))
+}
+
+/// Write every MIDI track of a mix as one multi-track `.mid` file (E7c), named after the tracks.
+#[tauri::command]
+async fn midi_export_mix(mix: studio::mix::Mix, path: String) -> Result<(), EngineError> {
+    let tempo = studio::mix::tempo_or_default(&mix);
+    let parts: Vec<(String, studio::midi::MidiPart)> = mix.tracks.iter().filter_map(|t| Some((t.name.clone(), t.midi.clone()?))).collect();
+    let bytes = studio::midi::export_tracks(&parts, &tempo).map_err(|e| EngineError::new("midi", e, ""))?;
     std::fs::write(&path, bytes).map_err(|e| err(format!("cannot write {path}: {e}")))
 }
 
@@ -913,6 +942,7 @@ pub fn run() {
             plugin_close,
             midi_import,
             midi_export,
+            midi_export_mix,
             mix_versions,
             mix_save_version,
             mix_version,
@@ -929,6 +959,8 @@ pub fn run() {
             transcribe_install,
             transcribe_start,
             transcribe_cancel,
+            transcribe_last,
+            transcribe_rebuild,
             knob_table,
             set_setting,
             unset_setting,
