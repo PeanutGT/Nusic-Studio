@@ -172,3 +172,20 @@ E6f 的取捨（Peanut 2026-12-06 決定做完整第三方外掛）：外掛的�
 | E7b | 專門模型：Transkun 鋼琴、SOME 人聲；分軌可選 htdemucs_6s | 每個 stem 可改用哪個轉譜器 |
 | E7c | 整理與比較：對齊格線強度、最短音長、力度範圍；每軌量測值；多軌 .mid 匯出（Type 1，每 stem 一軌） | 匯出的 .mid 在其他 DAW 開起來軌道、樂器、速度正確 |
 | E7d | （E6g 之後）細分軌接上轉譜；同一 stem 可比較多個轉譜器的結果 | 依 E6g 進度再定 |
+
+## E7-0 實測（2026-12，MSI RTX 3050 4 GB）
+
+120 秒的器樂曲（沒有人聲、鼓很少），獨立的測試環境，GPU 數字是暖機後：
+
+- 分軌：htdemucs 17.5 秒、htdemucs_6s 17.5 秒，顯存多用約 0.9／1.0 GB。
+- basic-pitch：每軌 GPU 8.5–9.0 秒（推論 3.5–3.8 秒，其餘是載入 torch）、CPU 約 11.5 秒，顯存約 1.0 GB（含 CUDA context）；GPU 與 CPU 的結果完全相同。
+- ADTOF：GPU 9.0 秒（第一次 27 秒，cuDNN 暖機）、CPU 12.6 秒，顯存約 0.4 GB。
+- Transkun（6 軌的鋼琴）：GPU 25.6 秒、CPU 92.9 秒，顯存約 1.2 GB；同一軌的 chroma 相關係數 0.52，basic-pitch 0.69（這首沒有標準答案，r 只代表和音訊的一致程度）。
+- SOME：載入約 7.5 秒、推論 2.2 秒；這首沒有人聲，0 個音符，尚未真正測到。
+- 問題：basic-pitch 在幾乎無聲的分軌也會寫出音符（-58 dBFS 的人聲軌 192 個），所以轉譜前要有音量閘門；`basic-pitch-torch` 不在 PyPI、要改一行才能配新版 scipy，`uv pip install git+…` 在測試機上會被 git 的 safe.directory 擋下。
+
+## E7a 實作（2026-12）
+
+- **外掛**：只裝 `nnAudio==0.3.3`（約 0.2 MB，`--no-deps`，只用到 ACE-Step 環境已有的 torch、numpy、scipy）。basic-pitch 與 ADTOF 的程式放在 app 裡（`resources/transcribe/`，註明出處：basic-pitch 的常數與音符解碼是 Spotify 的 Apache-2.0 程式，經 basic-pitch-torch 移植；ADTOF 來自 ADTOF-pytorch），把 librosa、pretty_midi、mir_eval、resampy 換成 numpy／scipy，所以不用 git、不用額外套件。權重第一次使用時從固定 commit 的 GitHub 網址下載到 `<引擎>/midi/models/`，下載後檢查 SHA-256（basic-pitch 75 KB、ADTOF 3.6 MB）。ADTOF 的 STFT 改寫後和 librosa 版的最大相對誤差 2e-7。
+- **流程**（`src-tauri/src/studio/transcribe.rs`、`resources/transcribe_worker.py`）：在分軌產生的作品上按「轉成 MIDI」。Rust 先量每軌音量（每 0.4 秒 RMS 的第 95 百分位），低於 -45 dBFS 的不轉；鼓給 ADTOF（5 類 → GM 鼓 35／38／47／42／49，力度取自模型輸出），其他給 basic-pitch（貝斯限 38–400 Hz）。worker 寫 `<作品>/midi/<分軌>.json`（秒），Rust 用分軌來源偵測到的 BPM 與第一拍換成拍子（偵測不到用生成設定的 BPM，再不行 120），同一個鍵重疊時把前一個截短，鼓一律 1/4 拍長，最多 8192 個音符（多的保留力度大的），再存成新混音：每軌一條 MIDI 軌，後面接原音的靜音軌（最多 8 軌）。結果與量測值另存 `<作品>/midi/transcription.json`。
+- **介面**：編輯器的「轉成 MIDI」區塊（分軌作品才有按鈕），顯示每軌音量、轉譜器、音符數、音域、最多同時發音數，以及因音量過低略過的分軌。

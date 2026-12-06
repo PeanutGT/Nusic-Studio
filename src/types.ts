@@ -234,7 +234,9 @@ export type TranscribeStatus = StemsStatus & {
   mix_id?: string | null;
   report?: {
     tempo: { bpm: number; beats_per_bar: number; offset: number };
-    parts: { stem: string; model: string; notes: number; low: number | null; high: number | null; max_polyphony: number }[];
+    parts: { stem: string; model: string; notes: number; low: number | null; high: number | null; max_polyphony: number; level_db: number | null }[];
+    skipped: { stem: string; level_db: number }[];
+    gate_db: number;
     elapsed_s: number | null;
   } | null;
 };

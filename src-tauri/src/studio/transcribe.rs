@@ -22,8 +22,9 @@ use std::sync::Arc;
 
 pub use super::addon::{State, Status};
 
-/// What `install` puts in the add-on folder (all `--no-deps`, on top of ACE-Step's environment).
-pub const PACKAGES: [&str; 0] = [];
+/// What `install` puts in the add-on folder (`--no-deps`: it needs only torch, numpy and scipy,
+/// which ACE-Step's environment has). The models themselves are in `resources/transcribe/`.
+pub const PACKAGES: [&str; 1] = ["nnAudio==0.3.3"];
 /// Folder name a stem-separation variant carries in `meta.json` → (track name, GM program, drums).
 const STEMS: [(&str, &str, u8, bool); 6] = [
     ("drums", "鼓", 0, true),
@@ -40,8 +41,35 @@ pub fn site_dir(engine_root: &Path) -> PathBuf {
     engine_root.join("midi").join("site")
 }
 
+/// Where the worker keeps downloaded weights (outside `site`, so a reinstall keeps them).
+pub fn models_dir(site: &Path) -> PathBuf {
+    site.parent().map_or_else(|| site.join("models"), |p| p.join("models"))
+}
+
+/// How loud a stem is where it plays: the 95th percentile of 400 ms RMS windows, dBFS
+/// (-120 for silence). Quiet passages and gaps do not pull it down; leakage stays low.
+pub fn level_db(a: &Audio) -> f64 {
+    let win = (a.sr as usize * 2 / 5).max(1);
+    let mut levels: Vec<f64> = a
+        .frames
+        .chunks(win)
+        .filter(|c| c.len() * 2 >= win)
+        .map(|c| (c.iter().map(|f| ((f[0] as f64).powi(2) + (f[1] as f64).powi(2)) / 2.0).sum::<f64>() / c.len() as f64).sqrt())
+        .collect();
+    if levels.is_empty() {
+        return -120.0;
+    }
+    levels.sort_by(f64::total_cmp);
+    let p95 = levels[((levels.len() - 1) as f64 * 0.95).round() as usize];
+    if p95 <= 1e-6 { -120.0 } else { (20.0 * p95.log10()).max(-120.0) }
+}
+
 /// Import folders that must be in the add-on folder for it to count as installed.
-pub const PACKAGE_DIRS: [&str; 0] = [];
+pub const PACKAGE_DIRS: [&str; 1] = ["nnAudio"];
+/// A stem quieter than this (dBFS, see `level_db`) is not transcribed: basic-pitch writes notes
+/// for the leakage in a near-silent stem (MSI bench: a -58 dBFS vocals stem of an instrumental
+/// track gave 192 notes).
+pub const GATE_DB: f64 = -45.0;
 
 pub fn installed(site: &Path) -> bool {
     site.is_dir() && PACKAGE_DIRS.iter().all(|d| site.join(d).is_dir())
@@ -314,12 +342,26 @@ fn run(runner: &Runner, job: &Job, stems: &[(String, i64, PathBuf)], device: &st
     let dir = PathBuf::from(job.take["dir"].as_str().unwrap_or(""));
     let out = dir.join("midi");
     std::fs::create_dir_all(&out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    runner.set(|s| s.phase = "measuring".into());
+    let mut levels = BTreeMap::new();
+    let mut skipped = vec![];
+    let mut loud = vec![];
+    for (stem, variant, file) in stems {
+        let db = (level_db(&super::post::audio::decode(file)?) * 10.0).round() / 10.0;
+        levels.insert(stem.clone(), db);
+        if db < GATE_DB { skipped.push(json!({"stem": stem, "level_db": db})) } else { loud.push((stem.clone(), *variant, file.clone())) }
+    }
+    if loud.is_empty() {
+        return Err(format!("every stem is quieter than {GATE_DB} dBFS: nothing to transcribe"));
+    }
+    let stems = &loud[..];
     let mut argv = job.python.clone();
     argv.push(job.script.to_string_lossy().into_owned());
     for (stem, _, file) in stems {
         argv.extend(["--stem".into(), format!("{stem}={}", file.display())]);
     }
-    argv.extend(["--out".into(), out.to_string_lossy().into_owned(), "--device".into(), device.into()]);
+    argv.extend(["--out".into(), out.to_string_lossy().into_owned(), "--models".into(), models_dir(&job.site).to_string_lossy().into_owned()]);
+    argv.extend(["--device".into(), device.into()]);
     let cmd = Cmd::new(argv, dir.clone()).env("PYTHONPATH", addon::pythonpath(&job.site));
     let result = runner.run_worker(&cmd)?;
     let used = result["device"].as_str().unwrap_or(device).to_string();
@@ -349,7 +391,11 @@ fn run(runner: &Runner, job: &Job, stems: &[(String, i64, PathBuf)], device: &st
     let take_id = job.take["id"].as_str().unwrap_or(&job.input.id).to_string();
     let m = build_mix(format!("{title}（MIDI）"), &take_id, tempo.clone(), parts);
     let saved = mix::save(&job.ws, &m)?;
-    let summary = json!({"tempo": tempo, "parts": report, "elapsed_s": result["elapsed_s"], "models": result["models"]});
+    let mut parts_json = json!(report);
+    for p in parts_json.as_array_mut().into_iter().flatten() {
+        p["level_db"] = json!(p["stem"].as_str().and_then(|s| levels.get(s)));
+    }
+    let summary = json!({"tempo": tempo, "parts": parts_json, "skipped": skipped, "gate_db": GATE_DB, "elapsed_s": result["elapsed_s"], "models": result["models"]});
     let _ = write_json(&out.join("transcription.json"), &summary);
     runner.set(|s| (s.mix_id, s.report) = (Some(saved.id.clone()), summary));
     Ok(take_id)
@@ -461,6 +507,20 @@ mod tests {
         mix::validate(&m).unwrap();
     }
 
+    #[test]
+    fn level_is_where_the_stem_plays() {
+        let sr = 48_000;
+        let sine_for = |secs: f64| -> Audio {
+            let on = (secs * sr as f64) as usize;
+            Audio { sr: sr as u32, frames: (0..sr * 20).map(|k| { let v = if k < on { 0.5 * (k as f32 * 0.1).sin() } else { 0.0 }; [v, v] }).collect() }
+        };
+        // a 0.5 amplitude sine (RMS 0.354 = -9 dBFS) playing 2 s of 20: the silence does not count
+        assert!((level_db(&sine_for(2.0)) - -9.03).abs() < 0.05, "{}", level_db(&sine_for(2.0)));
+        // a single 0.4 s burst is not where the stem plays
+        assert_eq!(level_db(&sine_for(0.4)), -120.0);
+        assert_eq!(level_db(&Audio { sr: 48_000, frames: vec![] }), -120.0);
+    }
+
     fn python() -> Option<String> {
         crate::engine::python::find_on_path("python3").or_else(|| crate::engine::python::find_on_path("python")).map(|p| p.to_string_lossy().into_owned())
     }
@@ -471,7 +531,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("nusic-transcribe-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let site = root.join("site");
-        std::fs::create_dir_all(&site).unwrap();
+        std::fs::create_dir_all(site.join("nnAudio")).unwrap();
         let take_dir = root.join("output").join("rain-stems");
         std::fs::create_dir_all(&take_dir).unwrap();
         let script = root.join("fake_transcribe.py");
@@ -479,11 +539,13 @@ mod tests {
             &script,
             r#"
 import argparse, json, os, sys
-ap = argparse.ArgumentParser(); ap.add_argument("--stem", action="append"); ap.add_argument("--out"); ap.add_argument("--device")
+ap = argparse.ArgumentParser(); ap.add_argument("--stem", action="append"); ap.add_argument("--out"); ap.add_argument("--models"); ap.add_argument("--device")
 a = ap.parse_args()
 assert os.environ["PYTHONPATH"].split(os.pathsep)[0].endswith("site")
+assert a.models.endswith("models")
 stems = dict(s.split("=", 1) for s in a.stem)
-if "vocals" in stems:
+assert "vocals" not in stems, "the silent stem is skipped"
+if "other" in stems:
     print(json.dumps({"event": "error", "code": "oom", "message": "CUDA out of memory"})); sys.exit(1)
 files, models = {}, {}
 for s in stems:
@@ -496,7 +558,12 @@ print(json.dumps({"event": "result", "files": files, "models": models, "device":
 "#,
         )
         .unwrap();
-        let variants: Vec<Value> = ["drums", "bass", "other", "vocals"].iter().enumerate().map(|(i, s)| json!({"index": i + 1, "file": format!("{s}.flac"), "stem": s})).collect();
+        let variants: Vec<Value> = ["drums", "bass", "other", "vocals"].iter().enumerate().map(|(i, s)| json!({"index": i + 1, "file": format!("{s}.wav"), "stem": s})).collect();
+        for (i, s) in ["drums", "bass", "other", "vocals"].iter().enumerate() {
+            let amp = if *s == "vocals" { 0.001 } else { 0.1 * (i + 1) as f32 };
+            let frames = (0..48_000 * 2).map(|k| { let v = amp * (k as f32 * 0.05).sin(); [v, v] }).collect();
+            super::super::post::audio::encode(&Audio { sr: 48_000, frames }, &take_dir.join(format!("{s}.wav")), "wav24", &Default::default()).unwrap();
+        }
         let take = json!({"id": "rain-stems", "title": "Rain（分軌）", "dir": take_dir, "variants": variants, "spec": {"bpm": 80, "time_signature": "3"}});
         let job = |stems: Option<Vec<String>>| Job {
             python: vec![py.clone()],
@@ -518,7 +585,7 @@ print(json.dumps({"event": "result", "files": files, "models": models, "device":
             }
             panic!("transcription did not finish");
         };
-        tr.start(job(Some(vec!["drums".into(), "bass".into()]))).unwrap();
+        tr.start(job(Some(vec!["drums".into(), "bass".into(), "vocals".into()]))).unwrap();
         let s = wait();
         assert_eq!(s.state, State::Done, "{s:?}");
         let m = mix::load(&root, s.mix_id.as_deref().unwrap()).unwrap();
@@ -531,12 +598,17 @@ print(json.dumps({"event": "result", "files": files, "models": models, "device":
         let bass = m.tracks[1].midi.as_ref().unwrap();
         assert_eq!((bass.program, bass.notes[3].start), (33, 2.0));
         assert_eq!(s.report["parts"][1]["notes"], 8);
+        assert_eq!(s.report["parts"][1]["level_db"], -17.0, "a 0.2 amplitude sine: RMS -17 dBFS");
+        assert_eq!(s.report["skipped"][0]["stem"], "vocals");
         assert!(take_dir.join("midi").join("bass.json").is_file() && take_dir.join("midi").join("transcription.json").is_file());
 
         tr.start(job(None)).unwrap();
         let s = wait();
         assert_eq!(s.state, State::Failed);
         assert!(s.error.unwrap().contains("oom"));
+
+        tr.start(job(Some(vec!["vocals".into()]))).unwrap();
+        assert!(wait().error.unwrap().contains("quieter than"));
 
         let mut not_stems = job(None);
         not_stems.take = json!({"id": "x", "dir": take_dir, "variants": [{"index": 1, "file": "a.flac"}]});

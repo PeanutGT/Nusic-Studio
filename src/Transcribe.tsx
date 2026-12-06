@@ -87,6 +87,7 @@ export default function Transcribe({ take, disabled }: { take: Take; disabled: b
             <thead>
               <tr>
                 <th>{t.midiOut.cols.stem}</th>
+                <th>{t.midiOut.cols.level}</th>
                 <th>{t.midiOut.cols.model}</th>
                 <th>{t.midiOut.cols.notes}</th>
                 <th>{t.midiOut.cols.range}</th>
@@ -97,6 +98,7 @@ export default function Transcribe({ take, disabled }: { take: Take; disabled: b
               {report.parts.map((p) => (
                 <tr key={p.stem}>
                   <td>{t.stems.names[p.stem] ?? p.stem}</td>
+                  <td className="mono">{p.level_db == null ? "—" : p.level_db.toFixed(1)}</td>
                   <td className="mono">{p.model}</td>
                   <td className="mono">{p.notes}</td>
                   <td className="mono">{p.low == null || p.high == null ? "—" : p.stem === "drums" ? t.midiOut.drumKeys(p.low, p.high) : `${keyName(p.low)}–${keyName(p.high)}`}</td>
@@ -105,6 +107,9 @@ export default function Transcribe({ take, disabled }: { take: Take; disabled: b
               ))}
             </tbody>
           </table>
+          {report.skipped.length > 0 && (
+            <p className="small-text">{t.midiOut.skipped(report.gate_db, report.skipped.map((k) => `${t.stems.names[k.stem] ?? k.stem} ${k.level_db.toFixed(1)} dBFS`).join("、"))}</p>
+          )}
         </>
       )}
       {st.state === "failed" && (
