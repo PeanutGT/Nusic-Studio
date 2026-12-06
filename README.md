@@ -20,6 +20,7 @@
 | E4 | 預設效果組：EQ 與一鍵音色（溫暖、明亮、柔化高頻…） | ✅ |
 | E5 | 進階編輯：音量自動化、局部重畫／cover、BPM／調性偵測、專案存檔、分軌 | 🛠 已合併，待實測 |
 | E6 | 完整 DAW 化：頻譜圖、節拍格線與節拍器、內建效果、MIDI 軌與鋼琴捲簾、錄音、VST3／CLAP 外掛（範圍見計畫） | 🚧 開發中 |
+| E7 | 音訊轉 MIDI：先分軌、再逐軌轉譜（鼓、貝斯、鋼琴、人聲各用專門模型），結果成為可編輯的 MIDI 軌並匯出 .mid（範圍見計畫） | 🚧 規劃中 |
 
 🚧 開發中、🛠 已合併待 Peanut 實測、✅ 驗收通過。驗收條件沿用 NutsSkills `skills/music-studio/progress.md` 的「App 路線」，之後進度只記在這裡。E 系列（剪輯與混音）的範圍、順序與待決事項見 [docs/editing-mixing-plan.md](docs/editing-mixing-plan.md)。
 
