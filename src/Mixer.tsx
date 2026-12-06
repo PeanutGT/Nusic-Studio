@@ -5,6 +5,8 @@ import AutomationLane from "./Automation";
 import { eqSummary, isActive } from "./eq";
 import Versions from "./Versions";
 import { t } from "./i18n";
+import EffectsEditor, { fxActive, fxSummary } from "./Effects";
+
 import PianoRoll, { pickMidi, saveMidi, useSoundFonts } from "./PianoRoll";
 import PluginChain from "./Plugins";
 import Recorder from "./Recorder";
@@ -1017,6 +1019,17 @@ export default function Mixer({
                         EQ
                       </button>
                       <button
+                        className={`ms${fxActive(tr.fx) ? " on" : ""}`}
+                        title={fxActive(tr.fx) ? `${t.fx.trackOn}：${fxSummary(tr.fx!)}` : t.fx.title}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelTrack(ti);
+                          eqPanel.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                        }}
+                      >
+                        FX
+                      </button>
+                      <button
                         className={`ms${tr.plugins?.some((p) => !p.bypass) ? " on" : ""}`}
                         title={tr.plugins?.length ? `${t.plug.trackButton}：${tr.plugins.map((p) => p.name).join("、")}` : t.plug.title}
                         onClick={(e) => {
@@ -1250,8 +1263,18 @@ export default function Mixer({
                   onCommit={(eq) => track(selTrack, (x) => void (x.eq = eq))}
                 />
                 <p className="muted small-text">{t.tone.trackHint}</p>
+                <h4>{t.fx.trackTitle(mix.tracks[selTrack].name || t.mix.defaultTrack(selTrack + 1))}</h4>
+                <EffectsEditor
+                  key={`fx${selTrack}`}
+                  value={mix.tracks[selTrack].fx ?? null}
+                  bpm={takeById.get(mix.tracks[selTrack].clips[0]?.take ?? "")?.bpm ?? null}
+                  disabled={false}
+                  idPrefix="mx-fx"
+                  onCommit={(f) => track(selTrack, (x) => void (x.fx = f))}
+                />
+                <p className="muted small-text">{t.fx.trackHint}</p>
                 <h4>{t.plug.trackTitle(mix.tracks[selTrack].name || t.mix.defaultTrack(selTrack + 1))}</h4>
-                <PluginChain key={`plug${selTrack}`} value={mix.tracks[selTrack].plugins ?? []} onChange={(c) => track(selTrack, (x) => void (x.plugins = c))} />
+                <PluginChain key={`plug-${mix.id}-${selTrack}`} value={mix.tracks[selTrack].plugins ?? []} onChange={(c) => track(selTrack, (x) => void (x.plugins = c))} />
                 <p className="muted small-text">{t.plug.trackHint}</p>
               </div>
             )}

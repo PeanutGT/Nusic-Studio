@@ -1,3 +1,4 @@
+import { fxSummary } from "./Effects";
 import { t } from "./i18n";
 import { eqSummary } from "./eq";
 import type { EditOp } from "./types";
@@ -27,6 +28,8 @@ export function opText(o: EditOp): string {
         : s.gainAll(signed(o.db));
     case "eq":
       return s.eq(eqSummary(o));
+    case "fx":
+      return s.fx(fxSummary(o));
     case "volume":
       return s.volume(o.points.length);
     case "plugins":

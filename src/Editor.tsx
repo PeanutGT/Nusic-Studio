@@ -6,10 +6,12 @@ import AiEdit from "./AiEdit";
 import Issues from "./Issues";
 import MasterPanel, { useMaster } from "./Master";
 import { fmtTime, opText } from "./editText";
+import { fmtHz, hzAt, levelAt, SPEC_TICKS, specImage, yOf, type SpecImage } from "./Spectrogram";
 import Stems from "./Stems";
+import EffectsEditor from "./Effects";
 import PluginChain from "./Plugins";
 import ToneEditor from "./Tone";
-import { errorText, type AutoPoint, type EditOp, type EditView, type EqSettings, type LoudnessPreset, type MasterSel, type Musical, type PluginSlot, type Take, type TonePreset, type VersionInfo } from "./types";
+import { errorText, type AutoPoint, type EditOp, type EditView, type Effects, type EqSettings, type LoudnessPreset, type MasterSel, type Musical, type PluginSlot, type Spectrogram, type Take, type TonePreset, type VersionInfo } from "./types";
 import Versions from "./Versions";
 
 const GAIN_MIN = -60;
@@ -30,6 +32,14 @@ const eqOf = (ops: EditOp[]): EqSettings | null => {
   return null;
 };
 
+/** The edit list's built-in effects (E6c): at most one, edited in place like the EQ. */
+const fxOf = (ops: EditOp[]): Effects | null => {
+  const o = ops.find((x) => x.op === "fx");
+  if (!o || o.op !== "fx") return null;
+  const { op: _, ...fx } = o;
+  return fx;
+};
+
 /** The edit list's volume automation (E5); the editor keeps at most one, always last. */
 const volumeOf = (ops: EditOp[]): AutoPoint[] | null => {
   const o = ops.find((x) => x.op === "volume");
@@ -37,7 +47,7 @@ const volumeOf = (ops: EditOp[]): AutoPoint[] | null => {
 };
 
 /**
- * Add edits to the list. An EQ replaces the one already there (or is removed when null).
+ * Add edits to the list. An EQ or effects op replaces the one of its kind already there.
  * The volume automation stays the last op, so its times are those of the waveform on screen:
  * other edits go in before it, and a cut moves its points along.
  */
@@ -50,7 +60,7 @@ export function addOps(ops: EditOp[], add: EditOp[]): EditOp[] {
       if (o.points.length) out.push(o);
       continue;
     }
-    if (o.op !== "eq" && o.op !== "plugins") {
+    if (o.op !== "eq" && o.op !== "fx" && o.op !== "plugins") {
       if (vi < 0) out.push(o);
       else {
         const v = out[vi] as Extract<EditOp, { op: "volume" }>;
@@ -60,7 +70,7 @@ export function addOps(ops: EditOp[], add: EditOp[]): EditOp[] {
       }
       continue;
     }
-    // one EQ and one plugin chain per list, edited in place
+    // one EQ, one effects op and one plugin chain per list, edited in place
     const i = out.findIndex((x) => x.op === o.op);
     if (i >= 0) out = out.map((x, n) => (n === i ? o : x)).filter((x, n) => n === i || x.op !== o.op);
     else if (vi < 0) out.push(o);
@@ -71,6 +81,8 @@ export function addOps(ops: EditOp[], add: EditOp[]): EditOp[] {
 
 const withEq = (ops: EditOp[], eq: EqSettings | null): EditOp[] =>
   eq ? addOps(ops, [{ op: "eq", ...eq }]) : ops.filter((o) => o.op !== "eq");
+const withFx = (ops: EditOp[], fx: Effects | null): EditOp[] =>
+  fx ? addOps(ops, [{ op: "fx", ...fx }]) : ops.filter((o) => o.op !== "fx");
 
 /** The edit list's plugin chain (E6f); like the EQ, one per list, edited in place. */
 const chainOf = (ops: EditOp[]): PluginSlot[] => {
@@ -83,7 +95,7 @@ const withChain = (ops: EditOp[], chain: PluginSlot[]): EditOp[] =>
 /** What the waveform and the player show: the edit preview or the master preview. */
 type Shown = { duration: number; peaks: [number, number][]; preview: string };
 
-function draw(c: HTMLCanvasElement, view: Shown, pos: number, sel: Sel | null, beats: number[]) {
+function draw(c: HTMLCanvasElement, view: Shown, pos: number, sel: Sel | null, beats: number[], spec: SpecImage | null) {
   const dpr = window.devicePixelRatio || 1;
   const w = c.clientWidth;
   const h = c.clientHeight;
@@ -102,6 +114,23 @@ function draw(c: HTMLCanvasElement, view: Shown, pos: number, sel: Sel | null, b
   const x = (s: number) => (s / dur) * w;
   const mid = h / 2;
 
+  // spectrogram (E6a) under everything else, with frequency guides
+  if (spec) {
+    g.imageSmoothingEnabled = true;
+    g.drawImage(spec.img, 0, 0, w, h);
+    g.font = "10px system-ui, sans-serif";
+    for (const hz of SPEC_TICKS) {
+      if (hz >= spec.spec.f_max) continue;
+      const y = Math.round(yOf(spec.spec, hz) * h);
+      g.fillStyle = "#fff";
+      g.globalAlpha = 0.18;
+      g.fillRect(0, y, w, 1);
+      g.globalAlpha = 0.75;
+      g.fillText(fmtHz(hz), 4, y - 2);
+    }
+    g.globalAlpha = 1;
+  }
+
   if (sel) {
     g.fillStyle = accent;
     g.globalAlpha = 0.13;
@@ -111,13 +140,16 @@ function draw(c: HTMLCanvasElement, view: Shown, pos: number, sel: Sel | null, b
     g.fillRect(x(sel[1]) - 1, 0, 1, h);
   }
 
-  g.fillStyle = fg;
-  g.globalAlpha = 0.12;
-  g.fillRect(0, Math.floor(mid), w, 1);
+  if (!spec) {
+    g.fillStyle = fg;
+    g.globalAlpha = 0.12;
+    g.fillRect(0, Math.floor(mid), w, 1);
+  }
 
   // beat grid (E5): faint ticks, skipped when beats would be closer than 4 px
   if (beats.length > 1 && x(beats[1]) - x(beats[0]) >= 4) {
-    g.globalAlpha = 0.1;
+    g.fillStyle = spec ? "#fff" : fg;
+    g.globalAlpha = spec ? 0.15 : 0.1;
     for (const b of beats) g.fillRect(Math.round(x(b)), 0, 1, h);
   }
 
@@ -126,7 +158,7 @@ function draw(c: HTMLCanvasElement, view: Shown, pos: number, sel: Sel | null, b
   const n = peaks.length;
   const amp = mid - 3;
   const ph = x(pos);
-  for (let i = 0; i < w && n; i++) {
+  for (let i = 0; i < w && n && !spec; i++) {
     const b0 = Math.floor((i / w) * n);
     const b1 = Math.max(b0 + 1, Math.floor(((i + 1) / w) * n));
     let lo = 0;
@@ -205,12 +237,18 @@ export default function Editor({
 
   const ops = hist.stack[hist.at];
   const eq = eqOf(ops);
+  const fx = fxOf(ops);
   const vol = volumeOf(ops);
   const [autoEdit, setAutoEdit] = useState(false);
   const [music, setMusic] = useState<Musical | null>(null);
   const [musicBusy, setMusicBusy] = useState(false);
   const [grid, setGrid] = useState(true);
   const [snap, setSnap] = useState(false);
+  const [display, setDisplay] = useState<"wave" | "spec">(() => (localStorage.getItem("editor.display") === "spec" ? "spec" : "wave"));
+  const [spec, setSpec] = useState<SpecImage | null>(null);
+  const [specFor, setSpecFor] = useState("");
+  const [probe, setProbe] = useState<string | null>(null);
+  const specReq = useRef(0);
   const musicReq = useRef(0);
   const [toneOpen, setToneOpen] = useState(false);
   // open the tone panel when an EQ shows up (a preset, a suggested fix, a saved edit list)
@@ -223,6 +261,23 @@ export default function Editor({
   const dur = shown?.duration ?? 0;
   const src = shown ? convertFileSrc(shown.preview) : null;
   const lastSrc = useRef<string | null>(null);
+
+  // Spectrogram (E6a) of the preview on screen, one column per device pixel (in steps of 256).
+  const specCols = Math.min(2048, Math.max(256, Math.ceil((width * (window.devicePixelRatio || 1)) / 256) * 256));
+  const specKey = shown ? `${shown.preview}|${specCols}` : "";
+  const onSpec = display === "spec";
+  useEffect(() => {
+    localStorage.setItem("editor.display", display);
+    if (!onSpec || !shown || !width || specKey === specFor) return;
+    const id = ++specReq.current;
+    invoke<Spectrogram>("spectrogram", { path: shown.preview, cols: specCols })
+      .then((sp) => {
+        if (id !== specReq.current) return;
+        setSpec(specImage(sp));
+        setSpecFor(specKey);
+      })
+      .catch((e) => id === specReq.current && setErr(errorText(e)));
+  }, [display, specKey, width]); // eslint-disable-line react-hooks/exhaustive-deps
   // A new preview resets the player to 0 and pauses it: remember whether to carry on from the same spot.
   useLayoutEffect(() => {
     if (lastSrc.current && src && lastSrc.current !== src) resume.current ??= { play: playingNow.current };
@@ -389,8 +444,8 @@ export default function Editor({
     };
   }, []);
   useEffect(() => {
-    if (canvas.current && shown) draw(canvas.current, shown, pos, sel, grid ? beats : []);
-  }, [shown, pos, sel, width, scheme, beats, grid]);
+    if (canvas.current && shown) draw(canvas.current, shown, pos, sel, grid ? beats : [], onSpec ? spec : null);
+  }, [shown, pos, sel, width, scheme, beats, grid, onSpec, spec]);
 
   const onLoaded = () => {
     const a = audio.current;
@@ -420,6 +475,12 @@ export default function Editor({
     drag.current = { s0: toSec(e), x0: e.clientX, moved: false };
   };
   const onMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (onSpec && spec) {
+      const r = e.currentTarget.getBoundingClientRect();
+      const fx = (e.clientX - r.left) / (r.width || 1);
+      const fy = (e.clientY - r.top) / (r.height || 1);
+      setProbe(t.spectrum.probe(fmtTime(fx * dur), fmtHz(hzAt(spec.spec, fy)), levelAt(spec, fx, fy)));
+    }
     const d = drag.current;
     if (!d) return;
     if (onMasterSide || (!d.moved && Math.abs(e.clientX - d.x0) < 4)) return;
@@ -477,14 +538,15 @@ export default function Editor({
       <div className="wave-wrap">
       <canvas
         ref={canvas}
-        className="wave"
+        className={`wave${onSpec ? " spec" : ""}`}
         role="img"
         tabIndex={0}
-        aria-label={t.waveformLabel}
+        aria-label={onSpec ? t.spectrum.label : t.waveformLabel}
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
         onPointerCancel={() => (drag.current = null)}
+        onPointerLeave={() => setProbe(null)}
         onDoubleClick={() => setSel(null)}
       />
       {!onMasterSide && view && (autoEdit || vol) && (
@@ -524,10 +586,24 @@ export default function Editor({
           <input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} />
           {t.loopSelection}
         </label>
+        <span className="chips" role="group" aria-label={t.spectrum.view}>
+          {(["wave", "spec"] as const).map((d) => (
+            <button key={d} className={`chip${display === d ? " on" : ""}`} aria-pressed={display === d} onClick={() => setDisplay(d)}>
+              {t.spectrum[d]}
+            </button>
+          ))}
+        </span>
         <span className="muted small-text mono">
           {t.selection} {sel ? `${fmtTime(sel[0])}–${fmtTime(sel[1])}（${(sel[1] - sel[0]).toFixed(1)} ${t.secUnit}）` : t.noSelection}
         </span>
       </div>
+      {onSpec && (
+        <div className="muted small-text mono spec-readout" aria-live="polite">
+          {specKey !== specFor
+            ? t.spectrum.loading
+            : (probe ?? (spec && t.spectrum.scale(spec.spec.db_floor, fmtHz(spec.spec.f_min), fmtHz(spec.spec.f_max))))}
+        </div>
+      )}
 
       {view && (
         <div className="chips small-text">
@@ -709,6 +785,15 @@ export default function Editor({
           {view && <p className="muted small-text">{t.tone.hf(view.hf_pct, view.source_hf_pct)}</p>}
         </ToneEditor>
         <p className="muted small-text">{t.tone.hint}</p>
+      </details>
+
+      <details className="tone-section" open={fx ? true : undefined}>
+        <summary>
+          <h4>{t.fx.title}</h4>
+          <span className="muted small-text">{fx ? opText({ op: "fx", ...fx }) : t.fx.none}</span>
+        </summary>
+        <EffectsEditor value={fx} bpm={music?.bpm ?? take.bpm} disabled={!ready} idPrefix="ed-fx" onCommit={(f) => commit(withFx(ops, f))} />
+        <p className="muted small-text">{t.fx.hint}</p>
       </details>
 
       <MasterPanel
