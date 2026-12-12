@@ -4,6 +4,7 @@
 
 pub mod addon;
 pub mod addtrack;
+pub mod accomp;
 pub mod aiedit;
 pub mod basemodel;
 pub mod api;

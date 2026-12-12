@@ -217,7 +217,7 @@ async fn enqueue_perform(state: State<'_, AppState>, input: studio::perform::Per
     for (strength, spec) in specs {
         let name = spec["title"].as_str().unwrap_or_default().to_string();
         let job = state.queue.submit(spec)?;
-        out.push(studio::perform::Pending { job, name, strength, add: None });
+        out.push(studio::perform::Pending { job, name, strength, add: None, accomp: None });
     }
     Ok(out)
 }
@@ -225,10 +225,13 @@ async fn enqueue_perform(state: State<'_, AppState>, input: studio::perform::Per
 /// Settle a mix's pending results: finished ones become tracks, failed ones are dropped with the
 /// reason. G1 performances are measured against their MIDI render (`perform.json`); G2 added
 /// instruments against their source (`addtrack.json`). A finished G2 turbo cover is first
-/// separated into stems (E5); it waits here until its target stem exists.
+/// separated into stems (E5); it waits here until its target stem exists. A finished G3
+/// accompaniment is separated too and its chosen stems become tracks (or, without room for them,
+/// the full accompaniment one track); it is measured against its source (`accomp.json`).
 #[tauri::command]
 async fn perform_settle(state: State<'_, AppState>, mix: studio::mix::Mix) -> Result<Vec<studio::perform::Settled>, EngineError> {
-    use studio::addtrack::{self, Method, Next};
+    use studio::accomp;
+    use studio::addtrack::{self, Method, Next, Separation};
     use studio::perform::{JobState, Pending};
     use studio::queue::QStatus;
     if mix.pending.is_empty() {
@@ -257,8 +260,8 @@ async fn perform_settle(state: State<'_, AppState>, mix: studio::mix::Mix) -> Re
             },
         };
         let turbo = |p: &Pending| p.add.as_ref().is_some_and(|a| a.method == Method::TurboFilter);
-        let listing = if mix.pending.iter().any(turbo) { lib.list() } else { vec![] };
-        // G2 turbo: separate the finished cover, then place its target stem
+        let listing = if mix.pending.iter().any(|p| turbo(p) || p.accomp.is_some()) { lib.list() } else { vec![] };
+        // G2 turbo / G3: separate the finished generation, then place its stems
         let separate = |cover: &str, model: &str| -> Result<(), String> {
             let python = python.clone().ok_or("cannot find ACE-Step's Python for the stem separation")?;
             let take = lib.get(cover).ok_or_else(|| format!("unknown take '{cover}'"))?;
@@ -270,8 +273,29 @@ async fn perform_settle(state: State<'_, AppState>, mix: studio::mix::Mix) -> Re
             let input = studio::stems::StemsInput { id: cover.into(), variant, ops: vec![], model: Some(model.into()), device: Some(device.into()) };
             stems.start(studio::stems::Job { python, script: script.clone(), site: site.clone(), out_root: lib.out_root.clone(), ws: ws.clone(), take, source, input })
         };
-        let state_of = |p: &Pending| {
+        let state_of = |p: &Pending, free: usize| {
             let s = queue_state(&p.job);
+            if let (Some(acc), JobState::Done { take: made, variant }) = (p.accomp.as_ref(), &s) {
+                let (model, want) = accomp::wanted_stems(&acc.classes);
+                let (full, wanted) = ((made.clone(), *variant), want.len());
+                if free < wanted {
+                    // no room for the stems: the full accompaniment goes on one track
+                    return JobState::Accomp { full, stems: None, wanted };
+                }
+                let found = addtrack::find_separation(&listing, made, model);
+                return match addtrack::separation(made, model, found, &stems.status(&site)) {
+                    Separation::Ready(id) => {
+                        let pairs = lib.get(id).map(|m| addtrack::stems_of(&m)).unwrap_or_default();
+                        JobState::Accomp { full, stems: Some((id.to_string(), accomp::to_place(&acc.classes, &pairs))), wanted }
+                    }
+                    Separation::Wait => JobState::Waiting,
+                    Separation::Fail(why) => JobState::Gone(why),
+                    Separation::Separate(model) => match separate(made, model) {
+                        Ok(()) => JobState::Waiting,
+                        Err(e) => JobState::Gone(e),
+                    },
+                };
+            }
             let (Some(add), JobState::Done { take: cover, .. }) = (p.add.as_ref().filter(|_| turbo(p)), &s) else { return s };
             let (model, _) = addtrack::target_stem(&add.instrument);
             let found = addtrack::find_separation(&listing, cover, model);
@@ -290,7 +314,37 @@ async fn perform_settle(state: State<'_, AppState>, mix: studio::mix::Mix) -> Re
         let mut settled = studio::perform::settle(&mix.pending, free, state_of);
         let tempo = studio::mix::tempo_or_default(&mix);
         let decode = |p: &Path| studio::post::audio::decode(p);
+        let decode_stems = |take: &Value| -> Vec<(String, studio::post::audio::Audio)> {
+            addtrack::stems_of(take).into_iter().filter_map(|(n, v)| Some((n, variant_path(take, v).ok().and_then(|f| decode(&f).ok())?))).collect()
+        };
         for s in &mut settled {
+            if let Some(acc) = s.accomp.clone() {
+                // G3: measure the full accompaniment against its source; leave out silent stems
+                let Some(made) = s.take.as_deref().and_then(|id| lib.get(id)) else { continue };
+                let Some(v) = first_variant(made["id"].as_str().unwrap_or("")) else { continue };
+                let dir = PathBuf::from(made["dir"].as_str().unwrap_or(""));
+                let (Ok(full), Ok(src)) = (variant_path(&made, v).map_err(|e| e.message).and_then(|f| decode(&f)), decode(&dir.join("source.wav"))) else { continue };
+                let tracks: Vec<studio::mix::Track> = s.track.iter().chain(&s.more).cloned().collect();
+                let sep = tracks.first().map(|t| t.clips[0].take.clone()).filter(|id| Some(id.as_str()) != made["id"].as_str()).and_then(|id| lib.get(&id));
+                let (all, placed, silent) = match sep {
+                    Some(sep) => {
+                        let all = decode_stems(&sep);
+                        let pairs = addtrack::stems_of(&sep);
+                        let stem_of = |t: &studio::mix::Track| pairs.iter().find(|(_, v)| *v == t.clips[0].variant).map(|(n, _)| n.clone()).unwrap_or_default();
+                        let names: Vec<String> = tracks.iter().map(stem_of).collect();
+                        let (keep, silent) = accomp::split_silent(&names, &addtrack::stem_shares(&all).unwrap_or_default());
+                        let mut kept = tracks.iter().filter(|t| keep.contains(&stem_of(t))).cloned();
+                        s.track = kept.next();
+                        s.more = kept.collect();
+                        (Some(all), keep, silent)
+                    }
+                    None => (None, vec![], vec![]),
+                };
+                let m = accomp::measure(&src, &full, &acc, all.as_deref(), placed, silent, s.full_only);
+                let _ = studio::json::write_json(&dir.join(accomp::REPORT_FILE), &json!(m));
+                s.accomp_measures = Some(m);
+                continue;
+            }
             let Some(take) = s.take.as_deref().and_then(|id| lib.get(id)) else { continue };
             let Some(variant) = s.track.as_ref().map(|t| t.clips[0].variant).or_else(|| first_variant(take["id"].as_str().unwrap_or(""))) else { continue };
             let dir = PathBuf::from(take["dir"].as_str().unwrap_or(""));
@@ -299,9 +353,7 @@ async fn perform_settle(state: State<'_, AppState>, mix: studio::mix::Mix) -> Re
                 // the generated take keeps the source: the lego take itself, or the cover that was separated
                 let made = if add.method == Method::TurboFilter { take["spec"]["task"]["source"]["take"].as_str().and_then(|id| lib.get(id)) } else { Some(take.clone()) };
                 let Some(src) = made.and_then(|m| decode(&Path::new(m["dir"].as_str()?).join("source.wav")).ok()) else { continue };
-                let all: Option<Vec<(String, studio::post::audio::Audio)>> = (add.method == Method::TurboFilter).then(|| {
-                    addtrack::stems_of(&take).into_iter().filter_map(|(n, v)| Some((n, variant_path(&take, v).ok().and_then(|f| decode(&f).ok())?))).collect()
-                });
+                let all = (add.method == Method::TurboFilter).then(|| decode_stems(&take));
                 let m = addtrack::measure(&src, &res, &add, all.as_deref());
                 let _ = studio::json::write_json(&dir.join(addtrack::REPORT_FILE), &json!(m));
                 s.added = Some(m);
@@ -354,13 +406,52 @@ fn addtrack_estimate(method: studio::addtrack::Method, seconds: f64) -> f64 {
     studio::addtrack::estimate_seconds(method, seconds)
 }
 
+/// The source of a G2/G3 generation, rendered from 0 s: one mix track (MIDI through its
+/// SoundFont), the whole mix (before the master), or a take variant. Returns the audio, a title,
+/// where it came from (for the spec) and the tempo / key to send.
+fn gen_source(
+    lib: &Library,
+    deps: &MixDeps,
+    cache: &studio::edit::Cache,
+    mix: Option<&studio::mix::Mix>,
+    track: Option<usize>,
+    take: Option<&studio::addtrack::TakeSource>,
+) -> Result<(studio::post::audio::Audio, String, Value, studio::addtrack::Meta), String> {
+    use studio::addtrack::Meta;
+    Ok(match (mix, take) {
+        (Some(mix), _) => {
+            let srcs = deps.sources(mix)?;
+            let (audio, title) = match track {
+                Some(ti) => {
+                    let name = mix.tracks[ti].name.trim();
+                    (studio::mix::render_track(mix, ti, &srcs)?, if name.is_empty() { format!("{} 軌 {}", mix.name, ti + 1) } else { name.to_string() })
+                }
+                None => (studio::mix::render_sum(mix, &srcs)?, if mix.name.trim().is_empty() { "混音".to_string() } else { mix.name.trim().to_string() }),
+            };
+            let meta = Meta { bpm: mix.tempo.as_ref().map(|t| t.bpm), key: mix.key.clone(), beats_per_bar: mix.tempo.as_ref().map(|t| t.beats_per_bar) };
+            (audio, title.clone(), json!({"mix": mix.id, "track": track, "title": title}), meta)
+        }
+        (None, Some(t)) => {
+            let take = lib.get(&t.id).ok_or_else(|| format!("unknown take '{}'", t.id))?;
+            let path = variant_path(&take, t.variant).map_err(|e| e.message)?;
+            let audio = (*cache.decode(&path)?).clone();
+            let title = take["title"].as_str().filter(|s| !s.is_empty()).unwrap_or("track").to_string();
+            let sp = &take["spec"];
+            let ts = sp["time_signature"].as_str().and_then(|s| s.parse().ok()).or_else(|| sp["time_signature"].as_u64().map(|n| n as u32));
+            let meta = Meta { bpm: sp["bpm"].as_f64(), key: sp["key"].as_str().map(String::from), beats_per_bar: ts };
+            (audio, title.clone(), json!({"take": t.id, "variant": t.variant, "title": title}), meta)
+        }
+        _ => unreachable!("checked"),
+    })
+}
+
 /// Add one instrument (G2): render the source (a mix track, the whole mix, or a take variant)
 /// and queue lego (base model) or a turbo cover with solo tags. Mixer: the returned pending entry
 /// goes into the mix. Editor: a new mix is made with the variant as its first track and the
 /// pending entry, and its id and name are returned.
 #[tauri::command]
 async fn enqueue_add_track(state: State<'_, AppState>, input: studio::addtrack::AddTrackInput) -> Result<Value, EngineError> {
-    use studio::addtrack::{self, Meta, Method};
+    use studio::addtrack::{self, Method};
     let fail = |e: String| EngineError::new("addtrack", e, "");
     addtrack::check(&input).map_err(fail)?;
     match input.method {
@@ -377,31 +468,7 @@ async fn enqueue_add_track(state: State<'_, AppState>, input: studio::addtrack::
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%3f").to_string();
     let inp = input.clone();
     let (spec, take_title) = tauri::async_runtime::spawn_blocking(move || -> Result<(Value, String), String> {
-        let (audio, title, source, meta) = match (&inp.mix, &inp.take) {
-            (Some(mix), _) => {
-                let srcs = deps.sources(mix)?;
-                let (audio, title) = match inp.track {
-                    Some(ti) => {
-                        let name = mix.tracks[ti].name.trim();
-                        (studio::mix::render_track(mix, ti, &srcs)?, if name.is_empty() { format!("{} 軌 {}", mix.name, ti + 1) } else { name.to_string() })
-                    }
-                    None => (studio::mix::render_sum(mix, &srcs)?, if mix.name.trim().is_empty() { "混音".to_string() } else { mix.name.trim().to_string() }),
-                };
-                let meta = Meta { bpm: mix.tempo.as_ref().map(|t| t.bpm), key: mix.key.clone(), beats_per_bar: mix.tempo.as_ref().map(|t| t.beats_per_bar) };
-                (audio, title.clone(), json!({"mix": mix.id, "track": inp.track, "title": title}), meta)
-            }
-            (None, Some(t)) => {
-                let take = lib.get(&t.id).ok_or_else(|| format!("unknown take '{}'", t.id))?;
-                let path = variant_path(&take, t.variant).map_err(|e| e.message)?;
-                let audio = (*cache.decode(&path)?).clone();
-                let title = take["title"].as_str().filter(|s| !s.is_empty()).unwrap_or("track").to_string();
-                let sp = &take["spec"];
-                let ts = sp["time_signature"].as_str().and_then(|s| s.parse().ok()).or_else(|| sp["time_signature"].as_u64().map(|n| n as u32));
-                let meta = Meta { bpm: sp["bpm"].as_f64(), key: sp["key"].as_str().map(String::from), beats_per_bar: ts };
-                (audio, title.clone(), json!({"take": t.id, "variant": t.variant, "title": title}), meta)
-            }
-            _ => unreachable!("checked"),
-        };
+        let (audio, title, source, meta) = gen_source(&lib, &deps, &cache, inp.mix.as_ref(), inp.track, inp.take.as_ref())?;
         addtrack::check_length(audio.seconds())?;
         let file = studio::aiedit::write_source(&audio, &dir, &format!("{stamp}-addtrack"))?;
         Ok((addtrack::build_spec(&inp, &title, source, &meta, audio.seconds(), &file)?, title))
@@ -414,21 +481,102 @@ async fn enqueue_add_track(state: State<'_, AppState>, input: studio::addtrack::
     let pending = addtrack::pending(job, &input);
     let estimate_s = addtrack::estimate_seconds(input.method, seconds);
     let Some(t) = &input.take else { return Ok(json!({"pending": pending, "estimate_s": estimate_s})) };
-    // editor: a new mix with the variant on track 1 and the result on its way
+    let name = format!("{take_title}＋{}", addtrack::label_zh(&input.instrument));
+    let saved = mix_for_take(&state, t, take_title, name, pending.clone()).map_err(fail)?;
+    Ok(json!({"pending": pending, "estimate_s": estimate_s, "mix_id": saved.id, "mix_name": saved.name}))
+}
+
+/// Editor entries of G2/G3: a new mix with the variant on track 1 and the result on its way.
+fn mix_for_take(state: &AppState, t: &studio::addtrack::TakeSource, track_name: String, name: String, pending: studio::perform::Pending) -> Result<studio::mix::Mix, String> {
     let clip = studio::mix::Clip { take: t.id.clone(), variant: t.variant, start: 0.0, offset: 0.0, length: None, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0 };
     let mix = studio::mix::Mix {
         id: String::new(),
-        name: format!("{take_title}＋{}", addtrack::label_zh(&input.instrument)),
-        tracks: vec![studio::mix::Track { name: take_title, clips: vec![clip], ..Default::default() }],
+        name,
+        tracks: vec![studio::mix::Track { name: track_name, clips: vec![clip], ..Default::default() }],
         master: None,
         tempo: None,
         loop_range: None,
-        pending: vec![pending.clone()],
+        pending: vec![pending],
         key: None,
         chords: vec![],
     };
-    let saved = studio::mix::save(&state.ws(), &mix).map_err(fail)?;
+    studio::mix::save(&state.ws(), &mix)
+}
+
+// ---- complete the accompaniment (G3) ---------------------------------------------------------
+
+/// Before submitting an accompaniment: the estimated run time (generation and separation,
+/// before G0 measures it), the demucs model and the stems that will become tracks.
+#[tauri::command]
+fn accomp_plan(method: studio::accomp::Method, seconds: f64, classes: Vec<String>) -> Value {
+    let (model, stems) = studio::accomp::wanted_stems(&classes);
+    json!({"estimate_s": studio::accomp::estimate_seconds(method, seconds), "model": model, "stems": stems})
+}
+
+/// Complete the accompaniment (G3): render the source (a mix track — audio, recording, G1 result
+/// or MIDI through its SoundFont —, the whole mix, or a take variant) and queue ACE-Step
+/// complete (base model) or a turbo cover with an accompaniment caption. When it finishes,
+/// `perform_settle` separates it and places the stems of the chosen classes. Returns the pending
+/// entry (mixer) or, from the editor, the new mix made with the variant as track 1.
+#[tauri::command]
+async fn enqueue_accomp(state: State<'_, AppState>, input: studio::accomp::AccompInput) -> Result<Value, EngineError> {
+    use studio::accomp::{self, Method};
+    use studio::addtrack;
+    let fail = |e: String| EngineError::new("accomp", e, "");
+    let classes = accomp::check(&input).map_err(fail)?;
+    // both methods end in a separation
+    if !studio::stems::installed(&stems_site(&state)) {
+        return Err(fail("the accompaniment is split into stems: install stem separation first (editor → 分軌)".into()));
+    }
+    if input.method == Method::Complete && !studio::basemodel::installed(&checkpoints(&state)?) {
+        return Err(fail("the base model is not downloaded yet: download it first (about 4.8 GB)".into()));
+    }
+    let (lib, deps, cache) = (state.library()?, MixDeps::of(&state)?, state.edit_cache.clone());
+    let dir = state.ws().join("cache").join("ai-src");
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%3f").to_string();
+    let (inp, cls) = (input.clone(), classes.clone());
+    let (spec, take_title) = tauri::async_runtime::spawn_blocking(move || -> Result<(Value, String), String> {
+        let (audio, title, source, meta) = gen_source(&lib, &deps, &cache, inp.mix.as_ref(), inp.track, inp.take.as_ref())?;
+        addtrack::check_length(audio.seconds())?;
+        let file = studio::aiedit::write_source(&audio, &dir, &format!("{stamp}-accomp"))?;
+        Ok((accomp::build_spec(&inp, &cls, &title, source, &meta, audio.seconds(), &file)?, title))
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(fail)?;
+    let seconds = spec["duration"].as_f64().unwrap_or(0.0);
+    let job = state.queue.submit(spec)?;
+    let pending = accomp::pending(job, &input, &classes);
+    let estimate_s = accomp::estimate_seconds(input.method, seconds);
+    let Some(t) = &input.take else { return Ok(json!({"pending": pending, "estimate_s": estimate_s})) };
+    let saved = mix_for_take(&state, t, take_title.clone(), format!("{take_title}＋伴奏"), pending.clone()).map_err(fail)?;
     Ok(json!({"pending": pending, "estimate_s": estimate_s, "mix_id": saved.id, "mix_name": saved.name}))
+}
+
+/// Measurements of the accompaniments placed in a mix: (track indices, measures), one entry per
+/// accompaniment. A track belongs to one when its take holds `accomp.json` (the full
+/// accompaniment) or is the separation of such a take.
+#[tauri::command]
+async fn accomp_results(state: State<'_, AppState>, mix: studio::mix::Mix) -> Result<Vec<(Vec<usize>, studio::accomp::AccompMeasures)>, EngineError> {
+    let lib = state.library()?;
+    let report = |take: &Value| -> Option<(String, studio::accomp::AccompMeasures)> {
+        let v = studio::json::read_json(&Path::new(take["dir"].as_str()?).join(studio::accomp::REPORT_FILE)).ok()??;
+        Some((take["id"].as_str()?.to_string(), serde_json::from_value(v).ok()?))
+    };
+    let mut out: Vec<(String, Vec<usize>, studio::accomp::AccompMeasures)> = vec![];
+    for (ti, t) in mix.tracks.iter().enumerate() {
+        let Some(take) = t.clips.first().and_then(|c| lib.get(&c.take)) else { continue };
+        let found = report(&take).or_else(|| {
+            let made = (take["spec"]["task"]["type"] == "stems").then(|| take["spec"]["task"]["source"]["take"].as_str()).flatten()?;
+            report(&lib.get(made)?)
+        });
+        let Some((id, m)) = found else { continue };
+        match out.iter_mut().find(|(x, ..)| *x == id) {
+            Some((_, tracks, _)) => tracks.push(ti),
+            None => out.push((id, vec![ti], m)),
+        }
+    }
+    Ok(out.into_iter().map(|(_, t, m)| (t, m)).collect())
 }
 
 /// Measurements of the added instruments placed in a mix: (track index, measures).
@@ -1304,6 +1452,9 @@ pub fn run() {
             basemodel_status,
             basemodel_install,
             basemodel_cancel,
+            enqueue_accomp,
+            accomp_results,
+            accomp_plan,
             soundfont_install,
             record_devices,
             record_start,

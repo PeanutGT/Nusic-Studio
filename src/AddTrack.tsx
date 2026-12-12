@@ -15,14 +15,14 @@ import {
 } from "./types";
 
 /** Rust `basemodel::TRACK_CLASSES` (ACE-Step TRACK_NAMES), same order. */
-const CLASSES = ["woodwinds", "brass", "fx", "synth", "strings", "percussion", "keyboard", "guitar", "bass", "drums", "backing_vocals", "vocals"];
+export const CLASSES = ["woodwinds", "brass", "fx", "synth", "strings", "percussion", "keyboard", "guitar", "bass", "drums", "backing_vocals", "vocals"];
 /** Rust `addtrack::DEFAULT_METHOD`: turbo + stem filter until G0 measures the base model. */
 const DEFAULT_METHOD: AddMethod = "turbo_filter";
 const STRENGTHS = [0.3, 0.5, 0.7];
 const MAX_TRACKS = 8;
 
-const fmtGB = (b: number) => `${(b / 1024 ** 3).toFixed(2)} GB`;
-const fmtDur = (s: number) => (s < 60 ? `${Math.round(s)} 秒` : `${Math.floor(s / 60)} 分 ${Math.round(s % 60)} 秒`);
+export const fmtGB = (b: number) => `${(b / 1024 ** 3).toFixed(2)} GB`;
+export const fmtDur = (s: number) => (s < 60 ? `${Math.round(s)} 秒` : `${Math.floor(s / 60)} 分 ${Math.round(s % 60)} 秒`);
 const fmt = (x: number | null | undefined, d = 1) => (x == null ? "—" : x.toFixed(d));
 
 /**
@@ -139,47 +139,7 @@ export default function AddTrack({
     }
   };
 
-  const baseBlock = method === "lego" && base && (
-    <div className="small-text">
-      {base.installed ? (
-        <p className="muted">{t.addTrack.baseInstalled(base.folder)}</p>
-      ) : base.downloading ? (
-        <>
-          <p className="mono" aria-live="polite">
-            {t.addTrack.baseDownloading(fmtGB(base.have_bytes), fmtGB(base.total_bytes))}
-          </p>
-          <progress max={base.total_bytes} value={base.have_bytes} />
-          <button onClick={() => invoke("basemodel_cancel").then(pollBase)}>{t.addTrack.baseCancel}</button>
-        </>
-      ) : (
-        <>
-          <p>
-            {t.addTrack.baseMissing(fmtGB(base.total_bytes))}
-            {base.disk_free_gb != null && ` ${t.addTrack.diskFree(base.disk_free_gb)}`}
-          </p>
-          <button
-            onClick={async () => {
-              setErr("");
-              try {
-                await invoke("basemodel_install");
-              } catch (e) {
-                setErr(errorText(e));
-              }
-              window.setTimeout(pollBase, 300);
-            }}
-          >
-            {base.have_bytes > 0 ? t.addTrack.baseResume(fmtGB(base.have_bytes), fmtGB(base.total_bytes)) : t.addTrack.baseDownload}
-          </button>
-          {base.error && (
-            <p className="error">
-              {t.addTrack.baseFailed}
-              {base.error}
-            </p>
-          )}
-        </>
-      )}
-    </div>
-  );
+  const baseBlock = method === "lego" && base && <BaseModelBlock base={base} poll={pollBase} onError={setErr} />;
 
   return (
     <div className="ai-edit addtrack">
@@ -304,6 +264,51 @@ export default function AddTrack({
         </>
       )}
       <p className="muted small-text">{t.addTrack.hint}</p>
+    </div>
+  );
+}
+
+/** The base model's state with download / pause / resume (G2, G3, G4). */
+export function BaseModelBlock({ base, poll, onError }: { base: BaseModelStatus; poll: () => void; onError: (e: string) => void }) {
+  return (
+    <div className="small-text">
+      {base.installed ? (
+        <p className="muted">{t.addTrack.baseInstalled(base.folder)}</p>
+      ) : base.downloading ? (
+        <>
+          <p className="mono" aria-live="polite">
+            {t.addTrack.baseDownloading(fmtGB(base.have_bytes), fmtGB(base.total_bytes))}
+          </p>
+          <progress max={base.total_bytes} value={base.have_bytes} />
+          <button onClick={() => invoke("basemodel_cancel").then(poll)}>{t.addTrack.baseCancel}</button>
+        </>
+      ) : (
+        <>
+          <p>
+            {t.addTrack.baseMissing(fmtGB(base.total_bytes))}
+            {base.disk_free_gb != null && ` ${t.addTrack.diskFree(base.disk_free_gb)}`}
+          </p>
+          <button
+            onClick={async () => {
+              onError("");
+              try {
+                await invoke("basemodel_install");
+              } catch (e) {
+                onError(errorText(e));
+              }
+              window.setTimeout(poll, 300);
+            }}
+          >
+            {base.have_bytes > 0 ? t.addTrack.baseResume(fmtGB(base.have_bytes), fmtGB(base.total_bytes)) : t.addTrack.baseDownload}
+          </button>
+          {base.error && (
+            <p className="error">
+              {t.addTrack.baseFailed}
+              {base.error}
+            </p>
+          )}
+        </>
+      )}
     </div>
   );
 }

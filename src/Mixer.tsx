@@ -8,6 +8,7 @@ import { t } from "./i18n";
 import EffectsEditor, { fxActive, fxSummary } from "./Effects";
 import ChordTrack from "./Chords";
 
+import Accomp from "./Accomp";
 import AddTrack from "./AddTrack";
 import Perform from "./Perform";
 import PianoRoll, { pickMidi, saveMidi, useSoundFonts } from "./PianoRoll";
@@ -401,17 +402,35 @@ export default function Mixer({
       const settled = await invoke<PerformSettled[]>("perform_settle", { mix: cur }).catch(() => [] as PerformSettled[]);
       if (!live || !settled.length) return;
       const done = new Set(settled.map((x) => x.job));
-      const room = MAX_TRACKS - (mixRef.current?.tracks.length ?? MAX_TRACKS);
-      const fits = settled.filter((x) => x.track).slice(0, Math.max(0, room));
+      // a G3 accompaniment brings several tracks (its stems): place whole results while they fit
+      let room = MAX_TRACKS - (mixRef.current?.tracks.length ?? MAX_TRACKS);
+      const fits: PerformSettled[] = [];
+      for (const x of settled) {
+        const n = x.track ? 1 + (x.more?.length ?? 0) : 0;
+        if (n > 0 && n <= room) {
+          fits.push(x);
+          room -= n;
+        }
+      }
       const notes = settled.filter((x) => !fits.includes(x)).map((x) => t.perform.dropped(x.name, x.reason ?? t.perform.room(0)));
       change((m) => ({
         ...m,
-        tracks: [...m.tracks, ...fits.map((x) => x.track!)].slice(0, Math.max(m.tracks.length, MAX_TRACKS)),
+        tracks: [...m.tracks, ...fits.flatMap((x) => [x.track!, ...(x.more ?? [])])].slice(0, Math.max(m.tracks.length, MAX_TRACKS)),
         pending: (m.pending ?? []).filter((p) => !done.has(p.job)),
       }));
-      const played = fits.filter((x) => !x.add).map((x) => x.name);
+      const played = fits.filter((x) => !x.add && !x.accomp).map((x) => x.name);
       const added = fits.filter((x) => x.add).map((x) => x.name);
-      setNote([played.length ? t.perform.placed(played) : "", added.length ? t.addTrack.placed(added) : "", ...notes].filter(Boolean).join("；"));
+      const accomps = fits.filter((x) => x.accomp);
+      const accompTracks = accomps.flatMap((x) => [x.track!, ...(x.more ?? [])].map((tr) => tr.name));
+      const accompNotes = accomps.flatMap((x) => [
+        x.full_only ? t.accomp.fullOnly(x.name) : "",
+        x.accomp_measures?.silent.length ? t.accomp.silent(x.accomp_measures.silent.map((s) => t.stems.names[s] ?? s).join("、")) : "",
+      ]);
+      setNote(
+        [played.length ? t.perform.placed(played) : "", added.length ? t.addTrack.placed(added) : "", accompTracks.length ? t.accomp.placed(accompTracks) : "", ...accompNotes, ...notes]
+          .filter(Boolean)
+          .join("；"),
+      );
       setPerformRev((n) => n + 1);
       if (settled.some((x) => x.take)) onTakesChanged?.();
     };
@@ -1372,6 +1391,16 @@ export default function Mixer({
 
             <div className="master">
               <AddTrack
+                mix={mix}
+                selTrack={selTrack}
+                duration={v?.duration ?? 0}
+                rev={performRev}
+                onQueued={(p) => change((m) => ({ ...m, pending: [...(m.pending ?? []), p] }))}
+              />
+            </div>
+
+            <div className="master">
+              <Accomp
                 mix={mix}
                 selTrack={selTrack}
                 duration={v?.duration ?? 0}

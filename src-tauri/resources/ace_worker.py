@@ -500,10 +500,10 @@ def is_base_model(name: str) -> bool:
 def check_base_model(dit_model: str, installed: list[str], kind: str) -> None:
     if not is_base_model(dit_model):
         raise JobError("needs_base", f"the {kind} task needs the ACE-Step base model, not '{dit_model}'",
-                       "Download the base model in Nusic Studio (加一條樂器 → lego) and try again.")
+                       "Download the base model in Nusic Studio (加一條樂器 → lego, or 補完伴奏 → complete) and try again.")
     if installed and dit_model not in installed:
         raise JobError("missing_model", f"checkpoint '{dit_model}' is not installed",
-                       "Download the base model in Nusic Studio (加一條樂器 → lego); turbo cannot run this task.")
+                       "Download the base model in Nusic Studio (加一條樂器 → lego, or 補完伴奏 → complete); turbo cannot run this task.")
 
 
 def task_classes(task: dict) -> list[str]:

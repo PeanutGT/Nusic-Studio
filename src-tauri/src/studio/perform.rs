@@ -48,6 +48,9 @@ pub struct Pending {
     /// An added instrument (G2) rather than a performance of a MIDI track.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub add: Option<super::addtrack::AddPending>,
+    /// A complete accompaniment (G3): its stems become several tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accomp: Option<super::accomp::AccompPending>,
 }
 
 fn round2(x: f64) -> f64 {
@@ -141,6 +144,10 @@ pub enum JobState {
     Done { take: String, variant: i64 },
     /// Failed, cancelled or lost; the reason is shown.
     Gone(String),
+    /// G3: the accompaniment `full` (take, variant) is done. `stems`: its separation's take and
+    /// the (stem, variant) pairs to place, one track each; None when the mix had no room for
+    /// them (`wanted` tracks), so the full accompaniment goes on one track.
+    Accomp { full: (String, i64), stems: Option<(String, Vec<(String, i64)>)>, wanted: usize },
 }
 
 /// What became of one pending entry.
@@ -160,26 +167,67 @@ pub struct Settled {
     pub added: Option<super::addtrack::AddMeasures>,
     /// G2: the added instrument, as queued.
     pub add: Option<super::addtrack::AddPending>,
+    /// G3: more tracks placed with `track` (the stems after the first).
+    pub more: Vec<Track>,
+    /// G3: the accompaniment, as queued.
+    pub accomp: Option<super::accomp::AccompPending>,
+    /// G3: stems were wanted but the mix had no room for all of them: the full accompaniment
+    /// went on one track instead.
+    pub full_only: bool,
+    /// G3: measurements, filled in by the caller.
+    pub accomp_measures: Option<super::accomp::AccompMeasures>,
+}
+
+fn clip_track(name: String, take: &str, variant: i64) -> Track {
+    let clip = Clip { take: take.into(), variant, start: 0.0, offset: 0.0, length: None, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0 };
+    Track { name, clips: vec![clip], ..Default::default() }
 }
 
 /// Settle the finished or failed entries of `pending`; waiting ones are left out. `free` is how
-/// many tracks the mix can still take.
-pub fn settle(pending: &[Pending], mut free: usize, mut state: impl FnMut(&Pending) -> JobState) -> Vec<Settled> {
+/// many tracks the mix can still take; `state` is told how many are left when it is asked.
+pub fn settle(pending: &[Pending], mut free: usize, mut state: impl FnMut(&Pending, usize) -> JobState) -> Vec<Settled> {
     let mut out = vec![];
+    let no_room = || format!("the mix already has {MAX_TRACKS} tracks; the result stays in the library");
     for p in pending {
-        let s = |track, take, reason| Settled { job: p.job.clone(), name: p.name.clone(), strength: p.strength, track, take, reason, measures: None, added: None, add: p.add.clone() };
-        match state(p) {
+        let s = |track, take, reason| Settled {
+            job: p.job.clone(),
+            name: p.name.clone(),
+            strength: p.strength,
+            track,
+            take,
+            reason,
+            measures: None,
+            added: None,
+            add: p.add.clone(),
+            more: vec![],
+            accomp: p.accomp.clone(),
+            full_only: false,
+            accomp_measures: None,
+        };
+        match state(p, free) {
             JobState::Waiting => {}
             JobState::Gone(why) => out.push(s(None, None, Some(why))),
             JobState::Done { take, variant } if free > 0 => {
                 free -= 1;
-                let clip = Clip { take: take.clone(), variant, start: 0.0, offset: 0.0, length: None, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0 };
-                let track = Track { name: p.name.clone(), clips: vec![clip], ..Default::default() };
-                out.push(s(Some(track), Some(take), None));
+                out.push(s(Some(clip_track(p.name.clone(), &take, variant)), Some(take), None));
             }
-            JobState::Done { take, .. } => {
-                out.push(s(None, Some(take), Some(format!("the mix already has {MAX_TRACKS} tracks; the result stays in the library"))))
-            }
+            JobState::Done { take, .. } => out.push(s(None, Some(take), Some(no_room()))),
+            JobState::Accomp { full: (take, variant), stems, wanted } => match stems {
+                Some((st, list)) if !list.is_empty() && list.len() <= free => {
+                    free -= list.len();
+                    let mut tracks = list.iter().map(|(stem, v)| clip_track(super::accomp::stem_track_name(stem), &st, *v));
+                    let mut r = s(tracks.next(), Some(take), None);
+                    r.more = tracks.collect();
+                    out.push(r);
+                }
+                _ if free > 0 => {
+                    free -= 1;
+                    let mut r = s(Some(clip_track(p.name.clone(), &take, variant)), Some(take), None);
+                    r.full_only = wanted > 1;
+                    out.push(r);
+                }
+                _ => out.push(s(None, Some(take), Some(no_room()))),
+            },
         }
     }
     out
@@ -332,7 +380,7 @@ mod tests {
     fn check_counts_pending_results_against_the_track_limit() {
         let mut m = mix((0..5).map(|_| midi_track(4)).collect());
         assert!(check(&input(m.clone(), vec![0.3, 0.5, 0.7])).is_ok(), "5 + 3 = 8");
-        m.pending.push(Pending { job: "j".into(), name: "x".into(), strength: 0.5, add: None });
+        m.pending.push(Pending { job: "j".into(), name: "x".into(), strength: 0.5, add: None, accomp: None });
         let e = check(&input(m, vec![0.3, 0.5, 0.7])).unwrap_err();
         assert!(e.contains("at most 2 more"), "{e}");
     }
@@ -376,9 +424,9 @@ mod tests {
 
     #[test]
     fn settle_places_finished_jobs_at_zero_and_skips_waiting_ones() {
-        let p = |job: &str, s| Pending { job: job.into(), name: format!("Melody（AI 演奏 {s:.2}）"), strength: s, add: None };
+        let p = |job: &str, s| Pending { job: job.into(), name: format!("Melody（AI 演奏 {s:.2}）"), strength: s, add: None, accomp: None };
         let pending = [p("a", 0.3), p("b", 0.5), p("c", 0.7), p("d", 0.9)];
-        let out = settle(&pending, 1, |p| match p.job.as_str() {
+        let out = settle(&pending, 1, |p, _| match p.job.as_str() {
             "a" => JobState::Done { take: "t-a".into(), variant: 2 },
             "b" => JobState::Waiting,
             "c" => JobState::Gone("cancelled".into()),
