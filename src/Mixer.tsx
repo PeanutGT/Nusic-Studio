@@ -213,11 +213,14 @@ export default function Mixer({
   takes,
   presets,
   tones,
+  focus,
   onTakesChanged,
 }: {
   takes: Take[];
   presets: LoudnessPreset[];
   tones: TonePreset[];
+  /** Open this mix instead of the newest (H3: the guided flow's mix). */
+  focus?: { id: string } | null;
   /** A new take was made here (a recording): the library should reload. */
   onTakesChanged?: () => void;
 }) {
@@ -303,8 +306,13 @@ export default function Mixer({
       setErr(errorText(e));
     }
   }, []);
-  // Open the newest mix once the list arrives.
+  // Open the asked-for mix, else the newest once the list arrives.
   const opened = useRef(false);
+  useEffect(() => {
+    if (!focus) return;
+    opened.current = true;
+    open(focus.id);
+  }, [focus, open]);
   useEffect(() => {
     if (!opened.current && list && list.length > 0) {
       opened.current = true;
