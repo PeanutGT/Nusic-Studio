@@ -1,4 +1,4 @@
-//! H3 guided flow. The wizard (src/guided.ts, src/Guided.tsx) adds no backend logic: it picks a
+//! H3 guided flow. The wizard (src/guidedFlow.ts, src/Guided.tsx) adds no backend logic: it picks a
 //! workflow, styles and a loudness preset per purpose, and drives the existing commands. These
 //! checks keep its choices pointing at what ships, and show that the path it takes (a mix of
 //! named stem tracks with the purpose's master, written by `mix::export`) lands on the preset.
@@ -21,7 +21,7 @@ fn app_cfg() -> Value {
     serde_json::from_str(&std::fs::read_to_string(defaults().join("config.json")).unwrap()).unwrap()
 }
 
-/// One purpose as written in src/guided.ts.
+/// One purpose as written in src/guidedFlow.ts.
 #[derive(Debug)]
 struct Purpose {
     id: String,
@@ -45,7 +45,7 @@ fn field<'a>(line: &'a str, key: &str) -> &'a str {
 }
 
 fn purposes() -> Vec<Purpose> {
-    let src = std::fs::read_to_string(root().join("src/guided.ts")).unwrap();
+    let src = std::fs::read_to_string(root().join("src/guidedFlow.ts")).unwrap();
     let start = src.find("// guided-purposes:start").expect("start marker");
     let end = src.find("// guided-purposes:end").expect("end marker");
     src[start..end]
@@ -122,7 +122,7 @@ fn temp(name: &str) -> PathBuf {
     d
 }
 
-/// What `buildMix` + `withMaster` in src/guided.ts send: one named track per stem variant.
+/// What `buildMix` + `withMaster` in src/guidedFlow.ts send: one named track per stem variant.
 fn stem_mix(names: &[&str], loudness: Option<&str>, style: &str) -> Mix {
     let tracks: Vec<Value> = names
         .iter()

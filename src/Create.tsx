@@ -4,7 +4,7 @@ import { t } from "./i18n";
 import { Explain, Pro, useMode } from "./mode";
 import { KnobInput, fmtVal, layerLabel, parseKnob, rangeOf } from "./knobs";
 import Guided from "./Guided";
-import { STEPS, loadOpen, loadState, saveOpen } from "./guided";
+import { STEPS, loadOpen, loadState, saveOpen } from "./guidedFlow";
 import {
   errorText,
   type CaptionPart,

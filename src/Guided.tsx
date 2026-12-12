@@ -34,7 +34,7 @@ import {
   type Exported,
   type GuidedState,
   type MasterStyle,
-} from "./guided";
+} from "./guidedFlow";
 import { errorText, type EditView, type Mix, type MixView, type Overview, type PlanInput, type QueueView, type StemsStatus, type Take } from "./types";
 
 type Update = (f: (s: GuidedState) => GuidedState) => void;
@@ -52,7 +52,7 @@ type Props = {
 /**
  * H3 guided flow: purpose → description → generation → pick a version (A/B) → stems → named
  * multitrack mix → one-click master → export. Every step calls an existing command; the step
- * logic is in guided.ts. Shown the same way in both interface modes, without the Settings page.
+ * logic is in guidedFlow.ts. Shown the same way in both interface modes, without the Settings page.
  */
 export default function Guided({ overview, queue, takes, onTakesChanged, onOpenMix, onOpenTake, onClose }: Props) {
   const [s, setS] = useState<GuidedState>(loadState);
