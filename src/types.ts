@@ -356,7 +356,24 @@ export type Mix = {
   tempo?: MixTempo | null;
   /** Loop region of the player, seconds (E6b). */
   loop?: [number, number] | null;
+  /** AI performances of MIDI tracks still in the queue (G1); each becomes a track when done. */
+  pending?: PerformPending[];
 };
+/** A queued AI performance of a MIDI track (G1, Rust `perform::Pending`). */
+export type PerformPending = { job: string; name: string; strength: number };
+/** How closely a performance follows its MIDI render (Rust `perform::Measures`). */
+export type PerformMeasures = {
+  strength: number;
+  chroma_r: number | null;
+  lag_s: number | null;
+  lag_beats: number | null;
+  bpm: number | null;
+  key: string | null;
+  source_bpm: number | null;
+  source_key: string | null;
+};
+/** What became of a pending performance (Rust `perform::Settled`). */
+export type PerformSettled = PerformPending & { track: MixTrack | null; take: string | null; reason: string | null; measures: PerformMeasures | null };
 export type MixSummary = { id: string; name: string; tracks: number; modified: string };
 /** What a clip actually plays: its length and fades after trimming and crossfades. */
 export type MixClipView = { found: boolean; length: number; fade_in: number; fade_out: number; source_duration: number; peaks: [number, number][] };

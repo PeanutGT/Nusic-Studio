@@ -7,6 +7,7 @@ import Versions from "./Versions";
 import { t } from "./i18n";
 import EffectsEditor, { fxActive, fxSummary } from "./Effects";
 
+import Perform from "./Perform";
 import PianoRoll, { pickMidi, saveMidi, useSoundFonts } from "./PianoRoll";
 import PluginChain from "./Plugins";
 import Recorder from "./Recorder";
@@ -25,6 +26,7 @@ import {
   type MidiPart,
   type MixTempo,
   type Musical,
+  type PerformSettled,
   type Recorded,
   type TonePreset,
   type VersionInfo,
@@ -244,6 +246,7 @@ export default function Mixer({
   const [bankRev, setBankRev] = useState(0);
   const bank = useSoundFonts(() => setBankRev((n) => n + 1));
   const [note, setNote] = useState("");
+  const [performRev, setPerformRev] = useState(0);
   const rulerDrag = useRef<{ x0: number; s0: number; moved: boolean } | null>(null);
   const tempo = mix?.tempo ?? null;
   const beatLen = tempo ? 60 / tempo.bpm : 0;
@@ -371,6 +374,38 @@ export default function Mixer({
     }, 250);
     return () => window.clearTimeout(timer);
   }, [mix, click, bankRev]); // eslint-disable-line react-hooks/exhaustive-deps
+  // AI performances (G1): while some are queued, place the finished ones as new tracks.
+  const mixRef = useRef(mix);
+  mixRef.current = mix;
+  const pendingJobs = (mix?.pending ?? []).map((p) => p.job).join(",");
+  useEffect(() => {
+    if (!mix || !pendingJobs) return;
+    let live = true;
+    const poll = async () => {
+      const cur = mixRef.current;
+      if (!cur?.pending?.length) return;
+      const settled = await invoke<PerformSettled[]>("perform_settle", { mix: cur }).catch(() => [] as PerformSettled[]);
+      if (!live || !settled.length) return;
+      const done = new Set(settled.map((x) => x.job));
+      const room = MAX_TRACKS - (mixRef.current?.tracks.length ?? MAX_TRACKS);
+      const fits = settled.filter((x) => x.track).slice(0, Math.max(0, room));
+      const notes = settled.filter((x) => !fits.includes(x)).map((x) => t.perform.dropped(x.name, x.reason ?? t.perform.room(0)));
+      change((m) => ({
+        ...m,
+        tracks: [...m.tracks, ...fits.map((x) => x.track!)].slice(0, Math.max(m.tracks.length, MAX_TRACKS)),
+        pending: (m.pending ?? []).filter((p) => !done.has(p.job)),
+      }));
+      setNote([fits.length ? t.perform.placed(fits.map((x) => x.name)) : "", ...notes].filter(Boolean).join("；"));
+      setPerformRev((n) => n + 1);
+      if (settled.some((x) => x.take)) onTakesChanged?.();
+    };
+    void poll();
+    const id = window.setInterval(poll, 3000);
+    return () => {
+      live = false;
+      window.clearInterval(id);
+    };
+  }, [mix?.id, pendingJobs]); // eslint-disable-line react-hooks/exhaustive-deps
   // Keep the project list's names fresh.
   const mixName = mix?.name;
   useEffect(() => {
@@ -1264,6 +1299,12 @@ export default function Mixer({
                       onCommit={(p) => track(selTrack, (x) => void (x.midi = p))}
                       onImport={() => importMidi(selTrack)}
                       onExport={() => exportMidi(selTrack)}
+                    />
+                    <Perform
+                      mix={mix}
+                      track={selTrack}
+                      rev={performRev}
+                      onQueued={(p) => change((m) => ({ ...m, pending: [...(m.pending ?? []), ...p] }))}
                     />
                   </>
                 )}
