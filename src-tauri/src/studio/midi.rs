@@ -6,6 +6,7 @@
 //! there a MIDI track is like any other track: EQ, effects, automation, gain, pan, master.
 //! `.mid` files can be imported (one part per track and channel) and a part exported.
 
+use super::chords::{self, ChordMark};
 use super::mix::Tempo;
 use super::post::audio::Audio;
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
@@ -135,6 +136,8 @@ pub struct Imported {
     pub bpm: Option<f64>,
     /// One part per track and channel that has notes, with a name for display.
     pub parts: Vec<(String, MidiPart)>,
+    /// Marker events whose text is a chord name (H2), in beats.
+    pub chords: Vec<ChordMark>,
 }
 
 /// Read a Standard MIDI File. Beats are quarter notes (the file's ticks per beat).
@@ -145,6 +148,7 @@ pub fn import(bytes: &[u8]) -> Result<Imported, String> {
     let tpb = tpb.as_int().max(1) as f64;
     let mut bpm = None;
     let mut parts = vec![];
+    let mut marks: Vec<ChordMark> = vec![];
     for (ti, track) in smf.tracks.iter().enumerate() {
         let mut name = String::new();
         // per channel: program, open notes (key -> (start tick, velocity)), finished notes
@@ -163,6 +167,13 @@ pub fn import(bytes: &[u8]) -> Result<Imported, String> {
             match ev.kind {
                 TrackEventKind::Meta(MetaMessage::Tempo(us)) if bpm.is_none() => bpm = Some(60_000_000.0 / us.as_int().max(1) as f64),
                 TrackEventKind::Meta(MetaMessage::TrackName(n)) => name = String::from_utf8_lossy(n).trim().to_string(),
+                TrackEventKind::Meta(MetaMessage::Marker(text)) => {
+                    let text = String::from_utf8_lossy(text).trim().to_string();
+                    let beat = tick as f64 / tpb;
+                    if chords::parse(&text).is_ok() && beat <= MAX_BEAT && !marks.iter().any(|m| (m.beat - beat).abs() < 1e-9) && marks.len() < chords::MAX_CHORDS {
+                        marks.push(ChordMark { beat, name: text });
+                    }
+                }
                 TrackEventKind::Midi { channel, message } => {
                     let c = channel.as_int() as usize;
                     match message {
@@ -196,20 +207,30 @@ pub fn import(bytes: &[u8]) -> Result<Imported, String> {
     if parts.is_empty() {
         return Err("the MIDI file has no notes".into());
     }
-    Ok(Imported { bpm, parts })
+    marks.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+    Ok(Imported { bpm, parts, chords: marks })
 }
 
-/// Write a part as a one-track Standard MIDI File at the mix tempo.
-pub fn export(part: &MidiPart, tempo: &Tempo) -> Result<Vec<u8>, String> {
+/// Marker meta events (FF 06) with the chord names at their beats (H2): DAWs show them on their
+/// marker ruler. Order key 0, like the other meta events at a tick.
+fn chord_markers<'a>(chords: &'a [ChordMark], tick: impl Fn(f64) -> u64) -> Vec<(u64, u8, midly::TrackEventKind<'a>)> {
+    chords.iter().map(|c| (tick(c.beat), 0, midly::TrackEventKind::Meta(midly::MetaMessage::Marker(c.name.trim().as_bytes())))).collect()
+}
+
+/// Write a part as a one-track Standard MIDI File at the mix tempo, with the chord track as
+/// markers.
+pub fn export(part: &MidiPart, tempo: &Tempo, chords: &[ChordMark]) -> Result<Vec<u8>, String> {
     use midly::num::{u4, u7, u15, u24, u28};
     use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
     part.validate()?;
+    chords::validate(chords, None)?;
     let ch = u4::new(if part.drums { DRUM_CHANNEL as u8 } else { 0 });
     let tick = |beat: f64| (beat * PPQ as f64).round().max(0.0) as u64;
     let mut timed: Vec<(u64, u8, TrackEventKind)> = vec![
         (0, 0, TrackEventKind::Meta(MetaMessage::Tempo(u24::new((60_000_000.0 / tempo.bpm).round() as u32)))),
         (0, 0, TrackEventKind::Meta(MetaMessage::TimeSignature(tempo.beats_per_bar.min(255) as u8, 2, 24, 8))),
     ];
+    timed.extend(chord_markers(chords, tick));
     if !part.drums {
         timed.push((0, 1, TrackEventKind::Midi { channel: ch, message: MidiMessage::ProgramChange { program: u7::new(part.program) } }));
     }
@@ -236,10 +257,10 @@ pub fn export(part: &MidiPart, tempo: &Tempo) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Write several parts as a multi-track (Type 1) Standard MIDI File: a tempo track, then one
-/// named track per part. Drum parts play on channel 10, the others on channels 1–16 in order
-/// (skipping 10).
-pub fn export_tracks(parts: &[(String, MidiPart)], tempo: &Tempo) -> Result<Vec<u8>, String> {
+/// Write several parts as a multi-track (Type 1) Standard MIDI File: a tempo track (with the
+/// chord track as markers), then one named track per part. Drum parts play on channel 10, the
+/// others on channels 1–16 in order (skipping 10).
+pub fn export_tracks(parts: &[(String, MidiPart)], tempo: &Tempo, chords: &[ChordMark]) -> Result<Vec<u8>, String> {
     use midly::num::{u4, u7, u15, u24, u28};
     use midly::{Format, Header, MetaMessage, MidiMessage, Smf, Timing, TrackEvent, TrackEventKind};
     if parts.is_empty() {
@@ -248,6 +269,7 @@ pub fn export_tracks(parts: &[(String, MidiPart)], tempo: &Tempo) -> Result<Vec<
     for (_, p) in parts {
         p.validate()?;
     }
+    chords::validate(chords, None)?;
     let tick = |beat: f64| (beat * PPQ as f64).round().max(0.0) as u64;
     fn finish(mut timed: Vec<(u64, u8, TrackEventKind<'_>)>) -> Vec<TrackEvent<'_>> {
         timed.sort_by_key(|t| (t.0, t.1));
@@ -264,10 +286,12 @@ pub fn export_tracks(parts: &[(String, MidiPart)], tempo: &Tempo) -> Result<Vec<
         track
     }
     let mut smf = Smf::new(Header::new(Format::Parallel, Timing::Metrical(u15::new(PPQ))));
-    smf.tracks.push(finish(vec![
+    let mut conductor = vec![
         (0, 0, TrackEventKind::Meta(MetaMessage::Tempo(u24::new((60_000_000.0 / tempo.bpm).round() as u32)))),
         (0, 0, TrackEventKind::Meta(MetaMessage::TimeSignature(tempo.beats_per_bar.min(255) as u8, 2, 24, 8))),
-    ]));
+    ];
+    conductor.extend(chord_markers(chords, tick));
+    smf.tracks.push(finish(conductor));
     let mut next = 0u8;
     for (name, part) in parts {
         let ch = if part.drums {
@@ -358,14 +382,14 @@ mod tests {
         p.program = 24;
         p.notes[2].velocity = 70;
         let t = Tempo { bpm: 96.0, beats_per_bar: 3, offset: 0.0 };
-        let bytes = export(&p, &t).unwrap();
+        let bytes = export(&p, &t, &[]).unwrap();
         let got = import(&bytes).unwrap();
         assert!((got.bpm.unwrap() - 96.0).abs() < 0.01);
         assert_eq!(got.parts.len(), 1);
         assert_eq!(got.parts[0].1, p);
         let mut drums = part(&[(36, 0.0, 0.25), (38, 1.0, 0.25)]);
         drums.drums = true;
-        let back = import(&export(&drums, &t).unwrap()).unwrap();
+        let back = import(&export(&drums, &t, &[]).unwrap()).unwrap();
         assert!(back.parts[0].1.drums && back.parts[0].0.contains("drums"));
     }
 
@@ -376,7 +400,7 @@ mod tests {
         let mut bass = part(&[(40, 0.0, 1.0)]);
         bass.program = 33;
         let parts: Vec<(String, MidiPart)> = vec![("鼓 MIDI".into(), drums.clone()), ("貝斯 MIDI".into(), bass.clone()), ("其他 MIDI".into(), part(&[(60, 2.0, 1.0)]))];
-        let bytes = export_tracks(&parts, &tempo()).unwrap();
+        let bytes = export_tracks(&parts, &tempo(), &[]).unwrap();
         let smf = midly::Smf::parse(&bytes).unwrap();
         assert_eq!((smf.header.format, smf.tracks.len()), (midly::Format::Parallel, 4), "tempo track + 3");
         let name = |t: &Vec<midly::TrackEvent>| t.iter().find_map(|e| match e.kind {
@@ -391,13 +415,47 @@ mod tests {
         assert_eq!(back.parts.len(), 3);
         assert!(back.parts.iter().any(|(_, p)| p.drums && p.notes.len() == 2));
         assert!(back.parts.iter().any(|(_, p)| p.program == 33 && p.notes == bass.notes));
-        assert!(export_tracks(&[], &tempo()).is_err());
+        assert!(export_tracks(&[], &tempo(), &[]).is_err());
+    }
+
+    fn markers(t: &[midly::TrackEvent]) -> Vec<(u64, String)> {
+        let mut tick = 0u64;
+        t.iter()
+            .filter_map(|e| {
+                tick += e.delta.as_int() as u64;
+                match e.kind {
+                    midly::TrackEventKind::Meta(midly::MetaMessage::Marker(m)) => Some((tick, String::from_utf8_lossy(m).into_owned())),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn chord_markers_go_into_single_and_multi_track_files() {
+        let chords: Vec<ChordMark> = [(0.0, "C"), (4.0, "G/B"), (8.0, "Am"), (12.0, "F"), (14.5, "N.C.")].iter().map(|&(beat, name)| ChordMark { beat, name: name.into() }).collect();
+        let p = part(&[(60, 0.0, 4.0), (59, 4.0, 4.0)]);
+        let one = export(&p, &tempo(), &chords).unwrap();
+        let smf = midly::Smf::parse(&one).unwrap();
+        let want: Vec<(u64, String)> = vec![(0, "C".into()), (1920, "G/B".into()), (3840, "Am".into()), (5760, "F".into()), (6960, "N.C.".into())];
+        assert_eq!(markers(&smf.tracks[0]), want);
+        let back = import(&one).unwrap();
+        assert_eq!(back.chords, chords);
+        assert_eq!(back.parts[0].1, p, "the notes are unchanged by the markers");
+        let multi = export_tracks(&[("a".into(), p.clone()), ("b".into(), part(&[(48, 0.0, 1.0)]))], &tempo(), &chords).unwrap();
+        let smf = midly::Smf::parse(&multi).unwrap();
+        assert_eq!(markers(&smf.tracks[0]), want, "markers sit in the tempo track");
+        assert!(markers(&smf.tracks[1]).is_empty());
+        assert_eq!(import(&multi).unwrap().chords, chords);
+        // markers that are not chord names are ignored on import; bad chord names refuse export
+        assert!(export(&p, &tempo(), &[ChordMark { beat: 0.0, name: "Verse".into() }]).is_err());
+        assert!(import(&export(&p, &tempo(), &[]).unwrap()).unwrap().chords.is_empty());
     }
 
     #[test]
     fn import_refuses_junk_and_files_without_notes() {
         assert!(import(b"not midi").is_err());
-        assert!(import(&export(&part(&[]), &tempo()).unwrap()).is_err());
+        assert!(import(&export(&part(&[]), &tempo(), &[]).unwrap()).is_err());
     }
 
     #[test]

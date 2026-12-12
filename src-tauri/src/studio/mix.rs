@@ -131,6 +131,13 @@ pub struct Mix {
     /// AI performances of MIDI tracks (G1) still in the queue; each becomes a track when done.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<super::perform::Pending>,
+    /// Key of the song, as key detection spells it ("A minor"): drives the preset progressions
+    /// and the piano roll's in-key notes (H2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// Chord track (H2): chord names at beats of the tempo grid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chords: Vec<super::chords::ChordMark>,
 }
 
 fn finite_in(x: f64, lo: f64, hi: f64) -> bool {
@@ -152,6 +159,7 @@ pub fn validate(m: &Mix) -> Result<(), String> {
             return Err(format!("bad tempo offset {}", t.offset));
         }
     }
+    super::chords::validate(&m.chords, m.key.as_deref())?;
     if let Some([a, b]) = m.loop_range {
         if !(finite_in(a, 0.0, MAX_SECONDS) && finite_in(b, 0.0, MAX_SECONDS) && b > a) {
             return Err(format!("bad loop region {a}..{b}"));
@@ -790,7 +798,7 @@ mod tests {
     }
 
     fn mix(tracks: Vec<Track>) -> Mix {
-        Mix { id: "m".into(), name: "m".into(), tracks, master: None, tempo: None, loop_range: None, pending: vec![] }
+        Mix { id: "m".into(), name: "m".into(), tracks, master: None, tempo: None, loop_range: None, pending: vec![], key: None, chords: vec![] }
     }
 
     fn srcs(items: &[(&str, Arc<Audio>)]) -> Sources {
@@ -1025,6 +1033,31 @@ mod tests {
         }
         let mut b = mix(vec![]);
         b.loop_range = Some([3.0, 3.0]);
+        assert!(validate(&b).is_err());
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn key_and_chord_track_round_trip_and_are_checked() {
+        use super::super::chords::ChordMark;
+        let ws = std::env::temp_dir().join(format!("nusic-mixchords-{}", std::process::id()));
+        let mut m = mix(vec![track(vec![clip("a", 0.0)])]);
+        m.key = Some("A minor".into());
+        m.chords = vec![ChordMark { beat: 0.0, name: "Am".into() }, ChordMark { beat: 4.0, name: "F/A".into() }];
+        let saved = save(&ws, &m).unwrap();
+        assert_eq!(load(&ws, &saved.id).unwrap(), saved);
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(mixes_dir(&ws).join(format!("{}.json", saved.id))).unwrap()).unwrap();
+        assert_eq!(raw["chords"][1], json!({"beat": 4.0, "name": "F/A"}));
+        // older files have neither; a mix without them writes neither
+        let old: Mix = serde_json::from_value(json!({"id": "x", "tracks": []})).unwrap();
+        assert!(old.key.is_none() && old.chords.is_empty());
+        let plain = serde_json::to_value(mix(vec![])).unwrap();
+        assert!(plain.get("chords").is_none() && plain.get("key").is_none());
+        let mut b = mix(vec![]);
+        b.key = Some("H minor".into());
+        assert!(validate(&b).is_err());
+        let mut b = mix(vec![]);
+        b.chords = vec![ChordMark { beat: 0.0, name: "Cmaj13#11".into() }];
         assert!(validate(&b).is_err());
         let _ = std::fs::remove_dir_all(&ws);
     }

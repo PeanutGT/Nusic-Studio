@@ -6,6 +6,7 @@ pub mod addon;
 pub mod aiedit;
 pub mod api;
 pub mod catalog;
+pub mod chords;
 pub mod config;
 pub mod edit;
 pub mod json;

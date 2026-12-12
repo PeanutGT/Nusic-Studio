@@ -292,7 +292,7 @@ mod tests {
     }
 
     fn mix(tracks: Vec<Track>) -> Mix {
-        Mix { id: "m1".into(), name: "m".into(), tracks, master: None, tempo: Some(Tempo { bpm: 100.0, beats_per_bar: 3, offset: 0.0 }), loop_range: None, pending: vec![] }
+        Mix { id: "m1".into(), name: "m".into(), tracks, master: None, tempo: Some(Tempo { bpm: 100.0, beats_per_bar: 3, offset: 0.0 }), loop_range: None, pending: vec![], key: None, chords: vec![] }
     }
 
     fn input(m: Mix, strengths: Vec<f64>) -> PerformInput {
