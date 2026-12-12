@@ -4,7 +4,8 @@
 //! keeps as `source.wav`.
 //!
 //! ACE-Step 1.5 turbo and sft can do text2music, cover and repaint; the other audio tasks
-//! (extract, lego, complete) need the base model, which a 4 GB card cannot run.
+//! (extract, lego, complete) need the base model (`basemodel`, G2–G4), which goes through the same
+//! source handling: `adopt_source` also passes their `track`, `classes` and `instruction`.
 
 use super::post::audio::{self, Audio};
 use serde::Deserialize;
@@ -162,7 +163,7 @@ pub fn adopt_source(spec: &mut Value, out_dir: &Path) -> Result<Option<Value>, S
     }
     task["src_file"] = json!("source.wav");
     let mut req = json!({"type": task["type"], "src_audio": to.to_string_lossy()});
-    for k in ["start", "end", "strength"] {
+    for k in ["start", "end", "strength", "track", "classes", "instruction"] {
         if let Some(v) = task.get(k) {
             req[k] = v.clone();
         }

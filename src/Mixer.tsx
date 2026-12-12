@@ -8,6 +8,7 @@ import { t } from "./i18n";
 import EffectsEditor, { fxActive, fxSummary } from "./Effects";
 import ChordTrack from "./Chords";
 
+import AddTrack from "./AddTrack";
 import Perform from "./Perform";
 import PianoRoll, { pickMidi, saveMidi, useSoundFonts } from "./PianoRoll";
 import PluginChain from "./Plugins";
@@ -408,7 +409,9 @@ export default function Mixer({
         tracks: [...m.tracks, ...fits.map((x) => x.track!)].slice(0, Math.max(m.tracks.length, MAX_TRACKS)),
         pending: (m.pending ?? []).filter((p) => !done.has(p.job)),
       }));
-      setNote([fits.length ? t.perform.placed(fits.map((x) => x.name)) : "", ...notes].filter(Boolean).join("；"));
+      const played = fits.filter((x) => !x.add).map((x) => x.name);
+      const added = fits.filter((x) => x.add).map((x) => x.name);
+      setNote([played.length ? t.perform.placed(played) : "", added.length ? t.addTrack.placed(added) : "", ...notes].filter(Boolean).join("；"));
       setPerformRev((n) => n + 1);
       if (settled.some((x) => x.take)) onTakesChanged?.();
     };
@@ -1366,6 +1369,16 @@ export default function Mixer({
                 <p className="muted small-text">{t.plug.trackHint}</p>
               </div>
             )}
+
+            <div className="master">
+              <AddTrack
+                mix={mix}
+                selTrack={selTrack}
+                duration={v?.duration ?? 0}
+                rev={performRev}
+                onQueued={(p) => change((m) => ({ ...m, pending: [...(m.pending ?? []), p] }))}
+              />
+            </div>
 
             <div className="master">
               <h4>{t.mix.masterTitle}</h4>

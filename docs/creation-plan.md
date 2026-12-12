@@ -56,6 +56,25 @@ Nusic Studio 是**音樂編輯製作程式**，AI 生成是其中一項工具，
 - turbo 備案（G0 若判 base 太慢）：用單一樂器標籤生成整首，再自動跑分軌只留目標軌，並顯示漏音比例。
 - 需要：G0、base 模型（第一次使用時下載，像 E5 分軌一樣做成選用元件）。
 - 驗收：在一首 120 秒的鼓＋貝斯上加 strings，新軌長度與原曲相同、拍子對齊（偵測 BPM 相差 ≤ 1）、分軌量測顯示非 strings 能量占比。
+- 實作（2026-12，實驗性，待 G0）：
+  - 入口：混音的「加一條樂器（實驗性）」面板（來源＝整個混音，或任一有內容的軌；兩者都從 0 秒算、整個混音長度，可聽到的軌相加、含各軌 EQ／效果，不含母帶），以及編輯器的同名區塊（來源＝目前版本；會建立新混音，第 1 軌是該版本、待生成的樂器記在 `pending`，到混音分頁打開時放入）。編輯器的版本有編輯清單時不能用（混音軌播放的是未編輯的版本，結果會對不齊）。選樂器類別（12 類）、描述（可留白）、做法；送出前顯示預估時間。結果是新作品，原作品與原本的軌不動。
+  - 兩種做法，使用者選，**預設 turbo＋分軌過濾**（G0 未做，見決策紀錄）：
+    - `lego（base 模型）`：spec 的 `task` 是 `{type: "lego", track, instruction}`，`engine_params` 指定 `dit_model: acestep-v15-base`、50 步、`guidance_scale` 7.0；worker 設 `task_type="lego"`、`src_audio`、`instruction`、`repainting_start=0`、`repainting_end=-1`（ACE-Step 文件的 lego 範例），長度跟來源。
+    - `turbo＋分軌過濾`：turbo（層級的模型）以來源做 cover（`audio_cover_strength` 0.3／0.5／0.7 可選，預設 0.5），caption 前面加該類別的單一樂器標籤（例：strings → `strings only, string section, violin, viola, cello`）。完成後由混音的 `pending` 檢查自動用 E5 分軌（strings、woodwinds、brass、synth、fx 在 htdemucs 的 other；drums／percussion → drums；bass → bass；vocals／backing_vocals → vocals；guitar、keyboard 用 htdemucs_6s 的 guitar、piano），分軌作品的目標分軌成為新軌；生成佔用 GPU 時分軌用 CPU（E5 規則）。需要先裝分軌外掛。
+  - 放進混音：沿用 G1 的 `Mix.pending`（`perform.rs` 的 `Pending` 多一個選用欄位 `add: {instrument, method}`，舊混音檔照常讀入、G1 的項目寫法不變）。`perform_settle` 每 3 秒（混音開著時）檢查：lego 完成即放；turbo 的 cover 完成後先找它的分軌作品（`spec.task.type == "stems"`、來源是該 cover、模型相符），沒有就啟動分軌，分軌失敗或被取消則移除並顯示原因。混音滿 8 軌時結果只留在作品庫。
+  - 量測（Rust `studio/addtrack.rs`，寫進放入的作品資料夾的 `addtrack.json`，混音面板列表顯示）：新軌與來源的偵測 BPM 與差值（驗收 ≤ 1，標示符合／不符合）、長度差（新軌 − 來源，±0.1 秒內算相同）、起點差（沿用 G1 的響度包絡對齊，±2 秒）、turbo 做法另有漏音比例＝分軌結果中非目標分軌的能量占全部分軌的比例，以及每個分軌的能量占比。
+  - base 模型（`studio/basemodel.rs`，G3／G4 共用）：選用元件，第一次選 lego 時在面板下載，顯示大小（4.79 GB）與磁碟剩餘空間，可暫停、續傳（每個檔案的 `.part` 用 HTTP Range 接著下載，沿用安裝精靈的下載器）。檔案先下載到 `<checkpoints>/.acestep-v15-base.download/`（點開頭的資料夾，ACE-Step 與 worker 不會把它當成已安裝的模型），大小逐檔核對後整個改名成 `acestep-v15-base`；若已有不完整的同名資料夾（例如 ACE-Step 自己的下載器中斷），先改名移到旁邊保留，不刪。下載來源是 Hugging Face 固定版本 `e432212f`，設了 `HF_ENDPOINT` 時改用該鏡像。同一個模組提供 12 個類別、三個 base 任務的 instruction 字串、`engine_params` 與時間估計。
+  - worker（`resources/ace_worker.py`）：lego／extract／complete 和 repaint／cover 走同一條路（`task_type`、`src_audio`、`instruction`），instruction 優先用 ACE-Step handler 的 `generate_instruction(task_type, track_name, complete_track_classes)`，其次用 app 傳來的字串（與 ACE-Step 常數相同）。這三種任務：模型不是 base（名稱以 `-base` 結尾）或沒安裝就直接報錯，不會退回 turbo；LM 關閉；lego／extract 長度跟來源，complete 保留要求的長度（ACE-Step `inference.py` 只鎖前四種）。非 turbo 模型的逾時預算乘 2（CFG 每步兩次前向）。
+  - 預估時間（未實測，G0 之後換成實測值）：lego＝90 秒（載入 4.8 GB 權重、與 turbo 互換、DiT 卸載）＋ turbo 實測的每音訊秒每步 5.5/(120×8) 秒 ×2（CFG）×50 步 ×長度 ＋ 0.1×長度（VAE）；120 秒約 2 分 51 秒。turbo＋分軌＝45 秒 ＋ turbo 生成 ＋ 0.1×長度 ＋ htdemucs CPU 實測 52.7 秒/120 秒；120 秒約 1 分 55 秒。
+  - 查證過的 ACE-Step 1.5 介面（2026-12-12，對照 setup 固定的 commit `ca1e85fe` 與目前 main，兩者相同）：
+    - `acestep/constants.py` `TASK_INSTRUCTIONS`：lego `"Generate the {TRACK_NAME} track based on the audio context:"`、extract `"Extract the {TRACK_NAME} track from the audio:"`、complete `"Complete the input track with {TRACK_CLASSES}:"`（另有 `*_default` 無類別版本）；`TRACK_NAMES` 就是上面 12 類。
+    - `acestep/core/generation/handler/task_utils.py` `generate_instruction`：`TRACK_NAME` 填 `track_name.upper()`；complete 把類別轉大寫、用 `" | "` 連接。`determine_task_type` 把 lego 當成可用 repainting 的任務；`conditioning_masks.py` 對 lego 不把重畫範圍換成靜音（保留來源當上下文）。
+    - `acestep/inference.py`：`GenerationParams.task_type` 可為 text2music／cover／repaint／lego／extract／complete；`DIRECT_CONDITIONING_TASKS` 含這六種中除 text2music 外的全部，LM 一律跳過；cover／repaint／lego／extract 的長度鎖定為來源長度。
+    - `acestep/model_downloader.py`：`SUBMODEL_REGISTRY["acestep-v15-base"] = "ACE-Step/acestep-v15-base"`；handler 的 `initialize_service(config_path=...)` 載入 `<checkpoints>/<config_path>`（`init_service_orchestrator.py`），沒有時會自己呼叫 `snapshot_download`——app 先自己下載，所以不會在生成時才默默下載 4.8 GB。
+    - docs/en/INFERENCE.md「4. Lego (Base Model Only)」：`task_type="lego"`、`src_audio`、`instruction="Generate the guitar track based on the audio context:"`、`caption`、`repainting_start=0.0`、`repainting_end=-1`；base 模型建議 32–64 步、`guidance_scale` 7–9。
+    - Hugging Face `ACE-Step/acestep-v15-base`（revision `e432212fec32`，2026-02-06）：`model.safetensors` 4,787,825,604 bytes，與 turbo 的權重檔同大小；另有 config、模型程式碼、`silence_latent.pt`，共 4,791,790,888 bytes。
+  - 測試（`cargo test`）：instruction 與 ACE-Step 一致（大寫、` | `）、固定版本的網址與總大小、下載經暫存資料夾、中斷後從 `.part` 續傳、大小不符重下、舊資料夾移開保留；兩種做法的 spec（base 模型參數、instruction、單一樂器標籤、BPM／調性／拍號）、經過 E5 的來源處理後 worker 收到 track 與 instruction；請求檢查（類別、空軌、滿 8 軌含 pending、編輯清單、混音與作品擇一）；`Pending` 舊檔讀入與新欄位來回；turbo cover 完成後的每種分軌狀態（未裝、忙碌、失敗、取消、完成、缺分軌）；依來源與模型找分軌作品；漏音比例與能量占比；用節拍點擊音量測 BPM 差、長度差。worker 的 lego／complete／extract 參數與 base 模型檢查以臨時 stub 手動跑過（未加入 CI）。
+  - 限制：GPU 上的 lego 時間、顯存、是否 OOM、輸出是否真的只有該樂器都還沒量（G0）；turbo 標籤只是要求，cover 仍可能帶進來源的其他樂器，所以才分軌並列出漏音比例；分軌只能把樂器分到 demucs 的 4／6 類，strings、woodwinds、brass、synth、fx 都在「其他」，同一類裡別的樂器不會被濾掉；BPM 偵測對沒有明顯起音的弦樂、pad 可能偏差（量測值照實列出）；放入新軌只在混音開著時進行。
 
 ### G3：補完伴奏（complete）
 - 內容：從使用者自己的素材開始：E6e 錄的一條吉他、G1 的旋律、或一條 MIDI 合成的軌，選要補的樂器與風格，生成完整伴奏，結果是新作品並分軌放進混音。
@@ -125,10 +144,16 @@ Nusic Studio 是**音樂編輯製作程式**，AI 生成是其中一項工具，
 - 2026-12-12 H2 和弦標記用 SMF marker（FF 06），不另寫 text 事件，避免在讀兩種事件的 DAW 出現兩次；多軌檔放在速度軌。
 - 2026-12-12 H2 和弦建議只在調內三和弦中挑，音訊用 chroma、MIDI 軌直接用音符（不經 SoundFont 合成，沒下載音色庫也能用）；結果顯示 r 後由使用者按套用。
 - 2026-12-12 H2 小調用自然小調音階（調內音與預設進行都是），12 小節藍調在小調用 i7／iv7／V7。
+- 2026-12-12 G2 在 G0 之前先做，標成「實驗性」：lego（base）與 turbo＋分軌過濾兩種都做、由使用者選，**預設 turbo＋分軌過濾**，等 G0 量到 base 在 4 GB 上的時間與 OOM 結果再改預設（照 G0 的決定規則）。
+- 2026-12-12 base 模型做成選用元件，第一次選 lego 時才下載（4.79 GB，可續傳）；由 app 自己下載固定的 Hugging Face 版本，不交給 ACE-Step 在生成時自動下載，才能顯示大小、續傳、不留半個模型資料夾。模組 `studio/basemodel.rs` 給 G3／G4 共用。
+- 2026-12-12 G2 turbo 做法用 cover（不用 text2music），才能保留來源的節奏與結構、和來源對齊；目標分軌對照 demucs 類別，吉他與鍵盤用 htdemucs_6s。turbo 結果放進混音的是分軌作品的目標分軌（不另存一份），其他分軌留在作品庫可查。
+- 2026-12-12 G2 結果沿用 G1 的 `Mix.pending` 與 `perform_settle`（`Pending` 加選用欄位 `add`），不另開一套機制；量測寫在放入的作品資料夾 `addtrack.json`。
+- 2026-12-12 G2 編輯器入口建立新混音（第 1 軌＝來源版本），版本有編輯清單時不提供，避免混音播放未編輯版本而對不齊。
+- 2026-12-12 G2 預估時間用 E5 已量過的 turbo 與分軌數字推算（lego 另加 CFG ×2、50 步、90 秒載入），畫面註明未實測。
 
 ## 待決事項
 
-1. base 模型是否預設在安裝精靈下載，或第一次用到 G2–G4 時才下載（建議：第一次用到才下載，依 G0 量到的大小再定）。
+1. ~~base 模型是否預設在安裝精靈下載~~：G2 先做成第一次用到才下載（見決策紀錄）；G0 量完後再決定要不要放進安裝精靈。
 2. G5 是否需要五線譜「可編輯」（目前只規劃唯讀檢視＋逐音輸入）。
 
 ## 使用者動作

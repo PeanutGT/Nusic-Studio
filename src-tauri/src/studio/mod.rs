@@ -3,7 +3,9 @@
 //! planning and captions, the job queue and the take library, post-processing and QC.
 
 pub mod addon;
+pub mod addtrack;
 pub mod aiedit;
+pub mod basemodel;
 pub mod api;
 pub mod catalog;
 pub mod chords;
