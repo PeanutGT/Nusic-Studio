@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import { keyName } from "./gm";
 import { t } from "./i18n";
+import { Pro, useMode } from "./mode";
 import { errorText, type Take, type TranscribeReport, type TranscribeStatus } from "./types";
 
 /** Audio to MIDI (E7): transcribe the stems of a stem-separation take into MIDI tracks of a new mix. */
@@ -16,6 +17,8 @@ export default function Transcribe({ take, disabled }: { take: Take; disabled: b
   const [snap, setSnap] = useState(0);
   const [grid, setGrid] = useState(0.25);
   const [rebuilding, setRebuilding] = useState(false);
+  // H1: beginner mode hides device, grid and model choices; a new job then uses the defaults.
+  const { pro } = useMode();
 
   const poll = useCallback(async () => {
     try {
@@ -64,7 +67,7 @@ export default function Transcribe({ take, disabled }: { take: Take; disabled: b
   const mine = st.source === take.id;
   const pct = Math.round((st.pct ?? 0) * 100);
   const report = last;
-  const tidy = { snap, grid, min_len: 0.03 };
+  const tidy = pro ? { snap, grid, min_len: 0.03 } : { snap: 0, grid: 0.25, min_len: 0.03 };
   const rebuild = async () => {
     setErr("");
     setRebuilding(true);
@@ -77,7 +80,7 @@ export default function Transcribe({ take, disabled }: { take: Take; disabled: b
   };
   const transkun = st.features?.includes("transkun") ?? false;
   const pitched = stems.map((c) => c.stem!).filter((s) => s !== "drums");
-  const modelOf = (s: string) => models[s] ?? (s === "piano" && transkun ? "transkun" : "basic-pitch");
+  const modelOf = (s: string) => (pro ? models[s] : undefined) ?? (s === "piano" && transkun ? "transkun" : "basic-pitch");
 
   return (
     <div className="stems">
@@ -90,6 +93,7 @@ export default function Transcribe({ take, disabled }: { take: Take; disabled: b
         </>
       ) : (
         <div className="row tools">
+          <Pro>
           <label className="field">
             <span>{t.stems.device}</span>
             <select value={device} onChange={(e) => setDevice(e.target.value)} disabled={active}>
@@ -100,20 +104,21 @@ export default function Transcribe({ take, disabled }: { take: Take; disabled: b
               ))}
             </select>
           </label>
+          </Pro>
           {active ? (
             <button onClick={() => call("transcribe_cancel")}>{t.stems.cancel}</button>
           ) : (
             <button
               className="primary"
               disabled={disabled || !st.installed}
-              onClick={() => call("transcribe_start", { input: { id: take.id, device, tidy, models: Object.fromEntries(pitched.map((s) => [s, modelOf(s)])) } })}
+              onClick={() => call("transcribe_start", { input: { id: take.id, device: pro ? device : "auto", tidy, models: Object.fromEntries(pitched.map((s) => [s, modelOf(s)])) } })}
             >
-              {t.midiOut.start(stems.length)}
+              {pro ? t.midiOut.start(stems.length) : t.uiMode.buttons.midiOut(stems.length)}
             </button>
           )}
         </div>
       )}
-      {st.installed && (
+      {st.installed && pro && (
         <div className="row tools">
           <label className="field">
             <span>{t.midiOut.snap}</span>
@@ -142,7 +147,7 @@ export default function Transcribe({ take, disabled }: { take: Take; disabled: b
           )}
         </div>
       )}
-      {st.installed && transkun && (
+      {st.installed && transkun && pro && (
         <div className="row tools">
           {pitched.map((s) => (
             <label className="field" key={s}>

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EQ_DB, FLAT, HIGH_CUTS, HIGH_HZ, LOW_CUTS, LOW_HZ, MID_HZ, eqSummary, hz, isActive, response, sameEq } from "./eq";
 import { t } from "./i18n";
+import { Pro } from "./mode";
 import type { EqSettings, TonePreset } from "./types";
 
 const W = 320;
@@ -188,6 +189,7 @@ export default function ToneEditor({
           <Curve eq={draft} />
           {children}
         </div>
+        <Pro>
         <div className="tone-controls">
           <div className="tone-band">
             <label htmlFor="tone-lc">{t.tone.lowCut}</label>
@@ -213,6 +215,7 @@ export default function ToneEditor({
             </select>
           </div>
         </div>
+        </Pro>
       </div>
     </div>
   );

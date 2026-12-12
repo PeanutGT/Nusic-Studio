@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import { t } from "./i18n";
+import { Pro, useMode } from "./mode";
 import { errorText, type EditOp, type Mix, type StemsStatus, type Take } from "./types";
 
 /** Variant order of a separation; htdemucs_6s adds guitar and piano. */
@@ -26,6 +27,8 @@ export default function Stems({
   const [model, setModel] = useState("htdemucs");
   const [device, setDevice] = useState("auto");
   const [err, setErr] = useState("");
+  // H1: beginner mode hides the model and device; a new job then uses the defaults.
+  const { pro } = useMode();
   const [note, setNote] = useState("");
 
   const poll = useCallback(async () => {
@@ -98,6 +101,7 @@ export default function Stems({
         </>
       ) : (
         <div className="row tools">
+          <Pro>
           <label className="field">
             <span>{t.stems.model}</span>
             <select value={model} onChange={(e) => setModel(e.target.value)} disabled={active}>
@@ -118,11 +122,12 @@ export default function Stems({
               ))}
             </select>
           </label>
+          </Pro>
           {active ? (
             <button onClick={() => call("stems_cancel")}>{t.stems.cancel}</button>
           ) : (
-            <button className="primary" disabled={disabled || !st.installed} onClick={() => call("stems_start", { input: { id: take.id, variant, ops, model, device } })}>
-              {t.stems.start}
+            <button className="primary" disabled={disabled || !st.installed} onClick={() => call("stems_start", { input: { id: take.id, variant, ops, model: pro ? model : "htdemucs", device: pro ? device : "auto" } })}>
+              {pro ? t.stems.start : t.uiMode.buttons.stems}
             </button>
           )}
         </div>

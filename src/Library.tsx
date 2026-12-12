@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import Editor from "./Editor";
 import { fmtTime } from "./editText";
 import { t } from "./i18n";
+import { Explain } from "./mode";
 import Issues from "./Issues";
 import { masterLabel } from "./Master";
 import { errorText, type EditOp, type LoudnessPreset, type TonePreset, type MasterSel, type Take } from "./types";
@@ -132,6 +133,7 @@ export default function Library({
   return (
     <section className="card">
       <h2>{t.libraryTitle}</h2>
+      <Explain text={t.uiMode.explain.library} />
       {takes.length > 0 && (
         <div className="row">
           <input

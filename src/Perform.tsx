@@ -2,12 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { GM_PROGRAMS } from "./gm";
 import { t } from "./i18n";
+import { Pro, useMode } from "./mode";
 import { errorText, type Mix, type PerformMeasures, type PerformPending } from "./types";
 
 /** Rust `mix::MAX_TRACKS` and `perform::MAX_VERSIONS`. */
 const MAX_TRACKS = 8;
 const MAX_VERSIONS = 3;
 const STRENGTHS = [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
+const DEFAULT_STRENGTHS = [0.3, 0.5, 0.7];
 
 const fmt = (x: number | null | undefined, d = 2) => (x == null ? "—" : x.toFixed(d));
 
@@ -30,7 +32,10 @@ export default function Perform({
   const part = mix.tracks[track]?.midi;
   const suggested = part ? (part.drums ? "drum kit, live drums" : `${GM_PROGRAMS[part.program] ?? "piano"}, solo`) : "";
   const [caption, setCaption] = useState("");
-  const [picked, setPicked] = useState<number[]>([0.3, 0.5, 0.7]);
+  const [chosen, setPicked] = useState<number[]>(DEFAULT_STRENGTHS);
+  // H1: beginner mode hides the strengths; a new job then plays the three default strengths.
+  const { pro } = useMode();
+  const picked = pro ? chosen : DEFAULT_STRENGTHS;
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [err, setErr] = useState("");
@@ -79,6 +84,7 @@ export default function Perform({
         <textarea rows={2} maxLength={1000} placeholder={suggested} value={caption} onChange={(e) => setCaption(e.target.value)} />
         <span className="muted small-text">{t.perform.captionHint}</span>
       </label>
+      <Pro>
       <div className="field col">
         <span className="small-text">{t.perform.strengths}</span>
         <div className="chips" role="group" aria-label={t.perform.strengths}>
@@ -90,9 +96,10 @@ export default function Perform({
         </div>
         <span className="muted small-text">{t.perform.strengthHint}</span>
       </div>
+      </Pro>
       <div className="row tools">
         <button className="primary" disabled={!can} onClick={submit}>
-          {t.perform.submit(picked.length)}
+          {pro ? t.perform.submit(picked.length) : t.uiMode.buttons.perform(picked.length)}
         </button>
         <span className={`small-text${picked.length > room ? " error" : " muted"}`}>{t.perform.room(Math.max(0, room))}</span>
       </div>

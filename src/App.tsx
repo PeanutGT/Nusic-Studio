@@ -10,6 +10,7 @@ import Settings from "./Settings";
 import { UpdateBanner, autoCheckEnabled, findUpdate, type Update } from "./Update";
 import Setup, { type SetupCheck, type SetupView } from "./Setup";
 import { errorText, type Overview, type QueueView, type Take } from "./types";
+import { defaultMode, storedMode, useMode } from "./mode";
 import "./App.css";
 
 type AppInfo = { version: string; target: string };
@@ -40,6 +41,7 @@ export default function App() {
   const [setup, setSetup] = useState<"checking" | "show" | "hide">("checking");
   const [update, setUpdate] = useState<Update | null>(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
+  const { setMode } = useMode();
 
   const loadOverview = useCallback(() => {
     invoke<Overview>("studio_overview").then(
@@ -56,12 +58,20 @@ export default function App() {
 
   useEffect(() => {
     Promise.all([invoke<SetupCheck>("setup_check"), invoke<SetupView>("setup_status")]).then(
-      ([c, v]) => setSetup(v.running || (!c.engine_ready && localStorage.getItem(SKIP_KEY) !== "1") ? "show" : "hide"),
-      () => setSetup("hide"),
+      ([c, v]) => {
+        const skipped = localStorage.getItem(SKIP_KEY) === "1";
+        // H1: pick the mode once; existing installs keep the full (pro) screen.
+        if (!storedMode()) setMode(defaultMode(c.engine_ready, skipped));
+        setSetup(v.running || (!c.engine_ready && !skipped) ? "show" : "hide");
+      },
+      () => {
+        if (!storedMode()) setMode("pro");
+        setSetup("hide");
+      },
     );
     // Offline or no release yet: stay quiet, the Settings page can check by hand.
     if (autoCheckEnabled()) findUpdate().then(setUpdate, () => {});
-  }, []);
+  }, [setMode]);
 
   useEffect(() => {
     invoke<AppInfo>("get_app_info").then(setInfo, () => setBackendDown(true));

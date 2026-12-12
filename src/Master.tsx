@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { fmtTime, opText } from "./editText";
 import { t } from "./i18n";
+import { Explain, Pro } from "./mode";
 import Issues from "./Issues";
 import { errorText, type EditOp, type LoudnessPreset, type MasterSel, type MasterView } from "./types";
 
@@ -78,11 +79,13 @@ export default function MasterPanel({
   return (
     <div className="master">
       <h4>{t.master.title}</h4>
+      <Explain text={t.uiMode.explain.master} />
       <div className="chips" role="group" aria-label={t.master.title}>
         {chip("off", t.master.off, !sel, null)}
         {chip("wf", t.master.workflow, sel?.loudness === "", "")}
         {presets.map((p) => chip(p.id, t.master.preset(p.label ?? p.id, p.lufs), sel?.loudness === p.id, p.id))}
       </div>
+      <Pro>
       <details>
         <summary>{t.master.advanced}</summary>
         <label className="check">
@@ -96,6 +99,7 @@ export default function MasterPanel({
         </label>
         <p className="muted small-text">{t.master.natural}</p>
       </details>
+      </Pro>
 
       {sel && (
         <div className="row">

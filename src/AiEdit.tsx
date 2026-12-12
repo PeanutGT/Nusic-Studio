@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useState } from "react";
 import { fmtTime } from "./editText";
 import { t } from "./i18n";
+import { Pro, useMode } from "./mode";
 import { errorText, type EditOp, type Take } from "./types";
 
 /** Rust `aiedit::MIN_REPAINT_SECONDS`. */
@@ -31,6 +32,8 @@ export default function AiEdit({
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [err, setErr] = useState("");
+  // H1: beginner mode hides strength and variant count; a new job then uses the defaults.
+  const { pro } = useMode();
 
   const selOk = !!sel && sel[1] - sel[0] >= MIN_REPAINT;
   const can = !disabled && !busy && (task === "cover" || selOk);
@@ -49,8 +52,8 @@ export default function AiEdit({
           start: task === "repaint" ? sel?.[0] : null,
           end: task === "repaint" ? sel?.[1] : null,
           caption: caption.trim() || null,
-          strength: task === "cover" ? strength : null,
-          variants,
+          strength: task === "cover" ? (pro ? strength : 0.5) : null,
+          variants: pro ? variants : 1,
         },
       });
       setNote(t.ai.queued(id));
@@ -80,7 +83,7 @@ export default function AiEdit({
         <textarea rows={2} maxLength={1000} placeholder={take.caption ?? ""} value={caption} onChange={(e) => setCaption(e.target.value)} />
         <span className="muted small-text">{t.ai.captionHint}</span>
       </label>
-      {task === "cover" && (
+      {task === "cover" && pro && (
         <label className="field col">
           <span className="small-text mono">{t.ai.strength(strength)}</span>
           <input type="range" min={0.1} max={1} step={0.05} value={strength} onChange={(e) => setStrength(Number(e.target.value))} />
@@ -88,6 +91,7 @@ export default function AiEdit({
         </label>
       )}
       <div className="row tools">
+        <Pro>
         <label className="field">
           <span>{t.ai.variants}</span>
           <select value={variants} onChange={(e) => setVariants(Number(e.target.value))}>
@@ -95,8 +99,9 @@ export default function AiEdit({
             <option value={2}>2</option>
           </select>
         </label>
+        </Pro>
         <button className="primary" disabled={!can} onClick={submit}>
-          {t.ai.submit}
+          {pro ? t.ai.submit : task === "repaint" ? t.uiMode.buttons.repaint : t.uiMode.buttons.cover}
         </button>
       </div>
       {note && <p className="small-text">{note}</p>}
