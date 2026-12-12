@@ -2,6 +2,8 @@
 
 定位：**輕量的「整理＋混音＋一鍵母帶」工作台，不是完整 DAW**。生成完直接聽、挑版本、剪、混、母帶、匯出。完整 DAW 功能不是不做，而是排在後面（E6）；E7 把生成的音訊轉成 MIDI。
 
+> 2026-12-12 更新：整體定位改為「音樂編輯製作程式，生成是其中一項工具」，E6 已補成完整 DAW。生成如何進入製作流程（照譜演奏、加一條樂器、補完伴奏）與新手輔助見 [creation-plan.md](creation-plan.md)。
+
 這份計畫來自 2026-12 對 Audacity、BandLab、GarageBand、Soundtrap、Ocenaudio、Reaper、Suno Studio 的功能比較，對照本 repo 現況整理而成。
 
 ## 為什麼這樣排
