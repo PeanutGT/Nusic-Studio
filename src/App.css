@@ -1691,3 +1691,22 @@ button.ms.on {
   font-weight: 500;
   color: var(--muted);
 }
+
+/* G1 AI performance measurements */
+.perform {
+  margin: 8px 0 14px;
+}
+.perform-results {
+  border-collapse: collapse;
+  width: 100%;
+}
+.perform-scroll {
+  overflow-x: auto;
+}
+.perform-results th,
+.perform-results td {
+  padding: 2px 6px;
+  white-space: nowrap;
+  text-align: left;
+  border-bottom: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
+}

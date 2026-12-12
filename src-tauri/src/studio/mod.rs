@@ -12,6 +12,7 @@ pub mod json;
 pub mod master;
 pub mod midi;
 pub mod mix;
+pub mod perform;
 pub mod pipeline;
 pub mod plugins;
 pub mod plan;

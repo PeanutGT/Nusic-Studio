@@ -128,6 +128,9 @@ pub struct Mix {
     /// Loop region of the player, seconds on the timeline (E6b). Playback only.
     #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
     pub loop_range: Option<[f64; 2]>,
+    /// AI performances of MIDI tracks (G1) still in the queue; each becomes a track when done.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<super::perform::Pending>,
 }
 
 fn finite_in(x: f64, lo: f64, hi: f64) -> bool {
@@ -787,7 +790,7 @@ mod tests {
     }
 
     fn mix(tracks: Vec<Track>) -> Mix {
-        Mix { id: "m".into(), name: "m".into(), tracks, master: None, tempo: None, loop_range: None }
+        Mix { id: "m".into(), name: "m".into(), tracks, master: None, tempo: None, loop_range: None, pending: vec![] }
     }
 
     fn srcs(items: &[(&str, Arc<Audio>)]) -> Sources {

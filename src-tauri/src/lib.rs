@@ -182,6 +182,110 @@ async fn enqueue_ai_edit(state: State<'_, AppState>, input: studio::aiedit::AiEd
     state.queue.submit(spec)
 }
 
+/// Score → AI performance (G1): render the MIDI track with its SoundFont and queue one cover per
+/// strength. The returned entries go into the mix's `pending` list.
+#[tauri::command]
+async fn enqueue_perform(state: State<'_, AppState>, input: studio::perform::PerformInput) -> Result<Vec<studio::perform::Pending>, EngineError> {
+    let fail = |e: String| EngineError::new("perform", e, "");
+    let strengths = studio::perform::check(&input).map_err(fail)?;
+    let ws = state.ws();
+    let part = input.mix.tracks[input.track].midi.clone().unwrap_or_default();
+    let sfs = state.soundfonts.clone();
+    let dir = ws.join("cache").join("ai-src");
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%3f").to_string();
+    let specs = tauri::async_runtime::spawn_blocking(move || {
+        let bank = sfs.get(&ws, part.soundfont.as_deref())?;
+        let tempo = studio::mix::tempo_or_default(&input.mix);
+        let audio = studio::midi::render(&part, &tempo, studio::mix::MIDI_ONLY_SR, &bank)?;
+        studio::perform::check_length(audio.seconds())?;
+        // one copy per job: each take keeps its own source.wav
+        strengths
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| {
+                let file = studio::aiedit::write_source(&audio, &dir, &format!("{stamp}-perform-{i}"))?;
+                Ok((s, studio::perform::build_spec(&input, s, audio.seconds(), &file)))
+            })
+            .collect::<Result<Vec<_>, String>>()
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(fail)?;
+    let mut out = vec![];
+    for (strength, spec) in specs {
+        let name = spec["title"].as_str().unwrap_or_default().to_string();
+        let job = state.queue.submit(spec)?;
+        out.push(studio::perform::Pending { job, name, strength });
+    }
+    Ok(out)
+}
+
+/// Settle a mix's pending performances: finished ones become tracks (measured against their MIDI
+/// render, kept as `perform.json` in the take), failed ones are dropped with the reason.
+#[tauri::command]
+async fn perform_settle(state: State<'_, AppState>, mix: studio::mix::Mix) -> Result<Vec<studio::perform::Settled>, EngineError> {
+    use studio::perform::JobState;
+    use studio::queue::QStatus;
+    if mix.pending.is_empty() {
+        return Ok(vec![]);
+    }
+    let (view, lib) = (state.queue.view(), state.library()?);
+    tauri::async_runtime::spawn_blocking(move || {
+        let first_variant = |take: &str| lib.get(take).and_then(|t| t["variants"].as_array()?.first()?["index"].as_i64());
+        let done = |take: String| match first_variant(&take) {
+            Some(variant) => JobState::Done { take, variant },
+            None => JobState::Gone(format!("the take '{take}' has no audio")),
+        };
+        let state_of = |job: &str| match view.jobs.iter().find(|j| j.id == job) {
+            Some(j) => match (&j.status, &j.take_id) {
+                (QStatus::Queued | QStatus::Running, _) => JobState::Waiting,
+                (QStatus::Done, Some(take)) => done(take.clone()),
+                (QStatus::Cancelled, _) => JobState::Gone("cancelled".into()),
+                _ => JobState::Gone(j.error.as_ref().map_or("failed".into(), |e| e.message.clone())),
+            },
+            // not in this session's queue (the app restarted): look for its take
+            None => match lib.list().iter().filter_map(|t| t["id"].as_str()).find(|id| lib.get(id).is_some_and(|m| m["job"] == job)) {
+                Some(take) => done(take.to_string()),
+                None => JobState::Gone("the job is gone (the app was restarted before it finished)".into()),
+            },
+        };
+        let free = studio::mix::MAX_TRACKS.saturating_sub(mix.tracks.len());
+        let mut settled = studio::perform::settle(&mix.pending, free, state_of);
+        let tempo = studio::mix::tempo_or_default(&mix);
+        for s in &mut settled {
+            let Some(take) = s.take.as_deref().and_then(|id| lib.get(id)) else { continue };
+            let Some(variant) = s.track.as_ref().map(|t| t.clips[0].variant).or_else(|| first_variant(take["id"].as_str().unwrap_or(""))) else { continue };
+            let dir = PathBuf::from(take["dir"].as_str().unwrap_or(""));
+            let (Ok(file), Ok(src)) = (variant_path(&take, variant), studio::post::audio::decode(&dir.join("source.wav"))) else { continue };
+            if let Ok(res) = studio::post::audio::decode(&file) {
+                let m = studio::perform::measure(&src, &res, &tempo, s.strength);
+                let _ = studio::json::write_json(&dir.join(studio::perform::REPORT_FILE), &json!(m));
+                s.measures = Some(m);
+            }
+        }
+        Ok(settled)
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+}
+
+/// Measurements of the AI performances placed in a mix: (track index, measures).
+#[tauri::command]
+async fn perform_results(state: State<'_, AppState>, mix: studio::mix::Mix) -> Result<Vec<(usize, studio::perform::Measures)>, EngineError> {
+    let lib = state.library()?;
+    Ok(mix
+        .tracks
+        .iter()
+        .enumerate()
+        .filter_map(|(ti, t)| {
+            let take = lib.get(&t.clips.first()?.take)?;
+            let path = Path::new(take["dir"].as_str()?).join(studio::perform::REPORT_FILE);
+            let v = studio::json::read_json(&path).ok()??;
+            Some((ti, serde_json::from_value(v).ok()?))
+        })
+        .collect())
+}
+
 #[tauri::command]
 fn queue_status(state: State<AppState>) -> QueueView {
     state.queue.view()
@@ -931,6 +1035,9 @@ pub fn run() {
             mix_render,
             mix_export,
             soundfont_status,
+            enqueue_perform,
+            perform_settle,
+            perform_results,
             soundfont_install,
             record_devices,
             record_start,
