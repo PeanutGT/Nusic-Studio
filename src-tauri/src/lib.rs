@@ -1535,6 +1535,39 @@ async fn midi_export_mix(mix: studio::mix::Mix, path: String) -> Result<(), Engi
     std::fs::write(&path, bytes).map_err(|e| err(format!("cannot write {path}: {e}")))
 }
 
+// ---- scores: MusicXML import/export, staff view, step input (G5) ----------------------------
+
+fn scerr(e: String) -> EngineError {
+    EngineError::new("score", e, "")
+}
+
+/// Read a MusicXML score (`.musicxml`, `.xml`, `.mxl`) into parts, tempo, time and key.
+#[tauri::command]
+async fn score_import(path: String) -> Result<studio::musicxml::ScoreImport, EngineError> {
+    let bytes = std::fs::read(&path).map_err(|e| err(format!("cannot read {path}: {e}")))?;
+    studio::musicxml::import(&bytes).map_err(scerr)
+}
+
+/// The read-only staff of a MIDI part (key from the mix, else detected from the notes).
+#[tauri::command]
+fn score_layout(part: studio::midi::MidiPart, beats_per_bar: u32, key: Option<String>) -> studio::score::StaffLayout {
+    studio::score::layout(&part, beats_per_bar, key.as_deref())
+}
+
+/// One step-input key press: the new part and cursor.
+#[tauri::command]
+fn score_step(part: studio::midi::MidiPart, state: studio::score::StepState, step: studio::score::StepKey, length: f64, key: Option<String>, velocity: u8) -> Result<studio::score::StepOut, EngineError> {
+    studio::score::step(&part, &state, &step, length, key.as_deref(), velocity).map_err(scerr)
+}
+
+/// Write one MIDI part as a MusicXML score for a notation program.
+#[tauri::command]
+async fn score_export(name: String, part: studio::midi::MidiPart, tempo: Option<studio::mix::Tempo>, key: Option<String>, path: String) -> Result<(), EngineError> {
+    let tempo = tempo.unwrap_or(studio::mix::Tempo { bpm: 120.0, beats_per_bar: 4, offset: 0.0 });
+    let xml = studio::score::export_musicxml(&name, &part, tempo.bpm, tempo.beats_per_bar, key.as_deref()).map_err(scerr)?;
+    std::fs::write(&path, xml).map_err(|e| err(format!("cannot write {path}: {e}")))
+}
+
 // ---- chord track and scale assist (H2) -------------------------------------------------------
 
 fn cherr(e: String) -> EngineError {
@@ -1828,6 +1861,10 @@ pub fn run() {
             midi_import,
             midi_export,
             midi_export_mix,
+            score_import,
+            score_layout,
+            score_step,
+            score_export,
             chord_check,
             chord_key_info,
             chord_accompany,

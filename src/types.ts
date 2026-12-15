@@ -379,6 +379,33 @@ export type SoundFontStatus = {
   error: string | null;
 };
 
+/** A MusicXML score read into MIDI parts (G5); beats are quarter notes from bar 1. */
+export type ScoreImport = {
+  title: string | null;
+  bpm: number | null;
+  /** Quarter notes per bar of the first time signature when whole (6/8 → 3). */
+  beats_per_bar: number | null;
+  key: string | null;
+  tempos: { beat: number; bpm: number }[];
+  times: { beat: number; beats: number; beat_type: number }[];
+  keys: { beat: number; key: string }[];
+  pickup_pad: number;
+  parts: [string, MidiPart][];
+  skipped: { grace: number; cue: number; over_limit: number };
+};
+/** One spelled note head of the staff view (G5); `pos` 0 = bottom line, 8 = top line. */
+export type StaffHead = { pitch: number; letter: number; alter: number; octave: number; pos: number; acc: number | null; tie: boolean };
+export type StaffEvent = { start: number; length: number; rest: boolean; value: number; dots: number; triplet: boolean; whole_bar: boolean; heads: StaffHead[]; stem_up: boolean };
+export type StaffLayout = { fifths: number; key: string | null; detected: boolean; beats_per_bar: number; bars: number; drums: boolean; staves: { clef: "treble" | "bass"; events: StaffEvent[] }[] };
+/** Step input (G5): the cursor in beats and the last entered note. */
+export type StepState = { cursor: number; last: MidiNote | null };
+export type StepKey =
+  | { type: "letter"; letter: string; chord: boolean }
+  | { type: "pitch"; pitch: number; chord: boolean }
+  | { type: "rest" }
+  | { type: "back" }
+  | { type: "shift"; semitones: number };
+
 /** Tempo and meter of a mix (E6b); `offset` is where a bar starts, in seconds. */
 export type MixTempo = { bpm: number; beats_per_bar: number; offset: number };
 export type Mix = {

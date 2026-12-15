@@ -30,7 +30,7 @@
 | H3 | 引導式流程：依用途從描述一路到分軌、混音、母帶、匯出 | 🛠 已合併，待實測 |
 | G4 | AI 抽軌（extract），併入 E6g 細分軌：從「其他」抽出弦樂、銅管、木管、合成器，和其他模型的結果並列比較 | 🛠 已合併，待實測（實驗性，待 G0） |
 | H4 | 混音量測建議：每軌響度、頻段重疊，一鍵套用的 EQ／音量建議 | 🛠 已合併，待實測 |
-| G5 | 寫譜輸入：MusicXML 匯入、五線譜檢視、逐音輸入 | ⏳ 規劃中 |
+| G5 | 寫譜輸入：MusicXML 匯入（.musicxml／.mxl）、鋼琴捲簾旁的唯讀五線譜、逐音輸入（鍵盤、畫面按鍵、MIDI 鍵盤）、單軌 MusicXML 匯出 | 🛠 已合併，待實測 |
 
 ⏳ 規劃中、🚧 開發中、🛠 已合併待 Peanut 實測、✅ 驗收通過。驗收條件沿用 NutsSkills `skills/music-studio/progress.md` 的「App 路線」，之後進度只記在這裡。E 系列（剪輯與混音）的範圍、順序與待決事項見 [docs/editing-mixing-plan.md](docs/editing-mixing-plan.md)。G 系列（把生成放進製作流程）與 H 系列（新手輔助）的內容、順序與驗收見 [docs/creation-plan.md](docs/creation-plan.md)。
 
