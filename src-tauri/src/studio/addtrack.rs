@@ -160,19 +160,29 @@ pub fn check(input: &AddTrackInput) -> Result<(), String> {
     if input.caption.chars().count() > 1000 {
         return Err("the description is longer than 1000 characters".into());
     }
-    if let Some(s) = input.strength
-        && !(s.is_finite() && (0.1..=1.0).contains(&s))
-    {
-        return Err(format!("strength {s} is outside 0.1..1"));
+    check_strength(input.strength)?;
+    check_source(input.mix.as_ref(), input.track, input.take.as_ref())
+}
+
+pub fn check_strength(strength: Option<f64>) -> Result<(), String> {
+    match strength {
+        Some(s) if !(s.is_finite() && (0.1..=1.0).contains(&s)) => Err(format!("strength {s} is outside 0.1..1")),
+        _ => Ok(()),
     }
-    match (&input.mix, &input.take) {
+}
+
+/// The source of a generation that joins a mix (G2, G3): a mix track or the whole mix, with room
+/// for one more track; or a take variant without edits (the editor makes a new mix with it).
+pub fn check_source(mix: Option<&Mix>, track: Option<usize>, take: Option<&TakeSource>) -> Result<(), String> {
+    let empty = |t: &super::mix::Track| t.clips.is_empty() && t.midi.as_ref().is_none_or(|p| p.notes.is_empty());
+    match (mix, take) {
         (Some(m), None) => {
-            if let Some(ti) = input.track {
+            if let Some(ti) = track {
                 let t = m.tracks.get(ti).ok_or_else(|| format!("the mix has no track {}", ti + 1))?;
-                if t.clips.is_empty() && t.midi.as_ref().is_none_or(|p| p.notes.is_empty()) {
+                if empty(t) {
                     return Err(format!("track {} is empty", ti + 1));
                 }
-            } else if m.tracks.iter().all(|t| t.clips.is_empty() && t.midi.as_ref().is_none_or(|p| p.notes.is_empty())) {
+            } else if m.tracks.iter().all(empty) {
                 return Err("the mix is empty".into());
             }
             let used = m.tracks.len() + m.pending.len();
@@ -184,7 +194,7 @@ pub fn check(input: &AddTrackInput) -> Result<(), String> {
         (None, Some(t)) => {
             if !t.ops.is_empty() {
                 // the new mix plays the variant itself: edits would put the result out of line
-                return Err("the variant has edits; the new mix would play it without them and the added track would not line up. Clear the edit list, or add the instrument from a mix track".into());
+                return Err("the variant has edits; the new mix would play it without them and the result would not line up. Clear the edit list, or start from a mix track".into());
             }
             Ok(())
         }
@@ -265,6 +275,7 @@ pub fn pending(job: String, input: &AddTrackInput) -> Pending {
             Method::TurboFilter => input.strength.unwrap_or(DEFAULT_STRENGTH),
         },
         add: Some(AddPending { instrument: input.instrument.clone(), method: input.method }),
+        accomp: None,
     }
 }
 
@@ -292,25 +303,47 @@ pub enum Next {
     Fail(String),
 }
 
+/// Where the separation of a finished generation stands.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Separation<'a> {
+    /// It exists: this take.
+    Ready(&'a str),
+    Wait,
+    /// Start separating the generation with this demucs model.
+    Separate(&'a str),
+    Fail(String),
+}
+
+/// A finished generation `made` needs a separation with `model` (G2 turbo, G3): `found` is that
+/// separation's take, if one exists; `runner` is the stem separation status.
+pub fn separation<'a>(made: &str, model: &'a str, found: Option<&'a str>, runner: &RunnerStatus) -> Separation<'a> {
+    if let Some(take) = found {
+        return Separation::Ready(take);
+    }
+    let mine = runner.source.as_deref() == Some(made);
+    match runner.state {
+        RunnerState::Installing | RunnerState::Running => Separation::Wait,
+        RunnerState::Failed if mine => Separation::Fail(format!("stem separation failed: {}", runner.error.as_deref().unwrap_or("unknown error"))),
+        RunnerState::Cancelled if mine => Separation::Fail("stem separation was cancelled".into()),
+        // done but the take is not listed yet: look again next time
+        RunnerState::Done if mine => Separation::Wait,
+        _ if !runner.installed => Separation::Fail("the stem separation add-on is not installed (editor → 分軌)".into()),
+        _ => Separation::Separate(model),
+    }
+}
+
 /// A finished turbo cover `cover_take`: `found` is its separation with `model` (take id and
 /// (stem, variant) pairs), if one exists; `runner` is the stem separation status.
 pub fn after_cover(class: &str, cover_take: &str, found: Option<(&str, &[(String, i64)])>, runner: &RunnerStatus) -> Next {
     let (model, stem) = target_stem(class);
-    if let Some((take, stems)) = found {
-        return match stems.iter().find(|(s, _)| s == stem) {
+    match separation(cover_take, model, found.map(|f| f.0), runner) {
+        Separation::Ready(take) => match found.into_iter().flat_map(|f| f.1).find(|(s, _)| s == stem) {
             Some((_, v)) => Next::Place { take: take.into(), variant: *v },
             None => Next::Fail(format!("the separation has no {stem} stem")),
-        };
-    }
-    let mine = runner.source.as_deref() == Some(cover_take);
-    match runner.state {
-        RunnerState::Installing | RunnerState::Running => Next::Wait,
-        RunnerState::Failed if mine => Next::Fail(format!("stem separation failed: {}", runner.error.as_deref().unwrap_or("unknown error"))),
-        RunnerState::Cancelled if mine => Next::Fail("stem separation was cancelled".into()),
-        // done but the take is not listed yet: look again next time
-        RunnerState::Done if mine => Next::Wait,
-        _ if !runner.installed => Next::Fail("the stem separation add-on is not installed (editor → 分軌)".into()),
-        _ => Next::Separate(model),
+        },
+        Separation::Wait => Next::Wait,
+        Separation::Separate(_) => Next::Separate(model),
+        Separation::Fail(e) => Next::Fail(e),
     }
 }
 
@@ -381,19 +414,31 @@ pub fn leak(stems: &[(String, Audio)], target: &str) -> Option<f64> {
     (total > 0.0).then(|| round3(other / total))
 }
 
-/// Measure the added track `result` (the kept stem for turbo_filter) against `source`; `stems`
-/// is the whole separation for turbo_filter.
-pub fn measure(source: &Audio, result: &Audio, add: &AddPending, stems: Option<&[(String, Audio)]>) -> AddMeasures {
+/// Tempo, length and start of a generated result against its source (G2, G3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Compare {
+    pub bpm: Option<f64>,
+    pub source_bpm: Option<f64>,
+    /// |bpm - source_bpm|.
+    pub bpm_diff: Option<f64>,
+    pub bpm_ok: Option<bool>,
+    pub seconds: f64,
+    pub source_seconds: f64,
+    /// seconds - source_seconds.
+    pub length_diff_s: f64,
+    pub length_ok: bool,
+    /// Start offset that best lines up the loudness envelopes (positive = the result later).
+    pub lag_s: Option<f64>,
+}
+
+pub fn compare(source: &Audio, result: &Audio) -> Compare {
     let (src, res) = std::thread::scope(|s| {
         let src = s.spawn(|| musical::analyze(source));
         (src.join().expect("analysis thread"), musical::analyze(result))
     });
     let bpm_diff = src.bpm.zip(res.bpm).map(|(a, b)| (b - a).abs()).map(|d| (d * 10.0).round() / 10.0);
     let length_diff_s = round3(result.seconds() - source.seconds());
-    let stem = stems.map(|_| target_stem(&add.instrument).1.to_string());
-    AddMeasures {
-        instrument: add.instrument.clone(),
-        method: add.method,
+    Compare {
         bpm: res.bpm,
         source_bpm: src.bpm,
         bpm_diff,
@@ -403,6 +448,26 @@ pub fn measure(source: &Audio, result: &Audio, add: &AddPending, stems: Option<&
         length_diff_s,
         length_ok: length_diff_s.abs() <= LENGTH_TOLERANCE_S,
         lag_s: perform::start_lag(source, result),
+    }
+}
+
+/// Measure the added track `result` (the kept stem for turbo_filter) against `source`; `stems`
+/// is the whole separation for turbo_filter.
+pub fn measure(source: &Audio, result: &Audio, add: &AddPending, stems: Option<&[(String, Audio)]>) -> AddMeasures {
+    let c = compare(source, result);
+    let stem = stems.map(|_| target_stem(&add.instrument).1.to_string());
+    AddMeasures {
+        instrument: add.instrument.clone(),
+        method: add.method,
+        bpm: c.bpm,
+        source_bpm: c.source_bpm,
+        bpm_diff: c.bpm_diff,
+        bpm_ok: c.bpm_ok,
+        seconds: c.seconds,
+        source_seconds: c.source_seconds,
+        length_diff_s: c.length_diff_s,
+        length_ok: c.length_ok,
+        lag_s: c.lag_s,
         leak: stems.zip(stem.as_deref()).and_then(|(s, t)| leak(s, t)),
         stem_shares: stems.and_then(stem_shares).unwrap_or_default(),
         stem,
@@ -459,7 +524,7 @@ mod tests {
         let m = i.mix.as_mut().unwrap();
         m.tracks = (0..7).map(|n| audio_track(&n.to_string())).collect();
         assert!(check(&i).is_ok(), "7 + 1");
-        i.mix.as_mut().unwrap().pending.push(Pending { job: "j".into(), name: "x".into(), strength: 0.5, add: None });
+        i.mix.as_mut().unwrap().pending.push(Pending { job: "j".into(), name: "x".into(), strength: 0.5, add: None, accomp: None });
         assert!(check(&i).unwrap_err().contains("8 tracks"));
     }
 

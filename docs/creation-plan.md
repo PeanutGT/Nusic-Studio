@@ -80,6 +80,17 @@ Nusic Studio 是**音樂編輯製作程式**，AI 生成是其中一項工具，
 - 內容：從使用者自己的素材開始：E6e 錄的一條吉他、G1 的旋律、或一條 MIDI 合成的軌，選要補的樂器與風格，生成完整伴奏，結果是新作品並分軌放進混音。
 - 需要：G0、base 模型、E5 分軌。
 - 驗收：用一條 60 秒錄音或 MIDI 旋律補出伴奏，原軌在混音中不被改動，新伴奏與原軌的偵測 BPM 相差 ≤ 1。
+- 實作（2026-12，實驗性，待 G0）：
+  - 入口：混音的「補完伴奏（實驗性）」面板，來源＝任一有內容的軌（E6e 錄音、G1 結果、一般音訊軌；MIDI 軌用它的 SoundFont 合成，沿用 G1／G2 的 `render_track`），或整個混音；以及編輯器的同名區塊（來源＝目前版本，建立新混音，第 1 軌是該版本，規則與 G2 相同：有編輯清單時不能用）。來源的算法、檢查（空軌、滿 8 軌含 pending）與編輯器建新混音都和 G2 共用（`addtrack::check_source`、`lib.rs` 的 `gen_source`／`mix_for_take`）。
+  - 選項：要補的樂器（12 類可複選，至少 1 類，依 ACE-Step `TRACK_NAMES` 的順序寫進指令）、風格描述（可留白）、做法；送出前顯示預估時間（生成＋分軌）、會用哪個 demucs 模型、哪些分軌會放進混音，混音空位不夠放所有分軌時先提醒。
+  - 兩種做法，使用者選，**預設 turbo cover**（G0 未做，與 G2 同一條規則）：
+    - `complete（base 模型）`：spec 的 `task` 是 `{type: "complete", classes, instruction}`，instruction 例 `Complete the input track with KEYBOARD | BASS | DRUMS:`（類別大寫、以 ` | ` 連接，與 ACE-Step `generate_instruction` 相同），`engine_params` 用 base 模型（50 步、CFG 7.0）。worker 走 G2 已做好的 complete 路徑：complete 保留要求的長度，app 送來源的長度。
+    - `turbo cover`：turbo 以來源做 cover（`audio_cover_strength` 0.3／0.5／0.7，預設 0.5），caption＝`full band accompaniment, <所選類別>, <描述>`。**cover 是把來源整首重新演奏**（保留旋律與結構），不是在來源上只加伴奏，UI 說明照寫；放進混音的只有所選類別的分軌，來源軌照常播放。
+  - 分軌放進混音（沿用 G1／G2 的 `Mix.pending` 與 `perform_settle`；`Pending` 多一個選用欄位 `accomp: {classes, method}`，舊檔照常讀入）：生成完成後，若混音還放得下所選類別的分軌數，就用 E5 分軌（所選類別含吉他或鍵盤時用 htdemucs_6s，否則 htdemucs；類別對應分軌沿用 G2 的 `target_stem`），分軌作品中所選類別的分軌各成一條新軌（`AI 伴奏・鼓` 等），從 0 秒開始。放不下時不分軌，整段伴奏放成 1 軌並在混音提示；混音已滿 8 軌時結果只留在作品庫。能量占比低於 1% 的分軌不放（全部都低於時照放），提示列出。`perform::settle` 的狀態函式現在會被告知還剩幾軌空位，`Settled` 多 `more`（第 2 條起的分軌）、`full_only`、`accomp_measures`。分軌失敗或被取消時移除 pending 並顯示原因，伴奏留在作品庫。
+  - 量測（Rust `studio/accomp.rs`，寫進伴奏作品資料夾的 `accomp.json`，混音面板依伴奏分組列出）：整段伴奏與來源的偵測 BPM 與差值（驗收 ≤ 1，標示符合／不符合）、長度差（±0.1 秒內算相同）、起點差（響度包絡，±2 秒），以及各分軌能量占比、放入與略過的分軌。BPM／長度／起點的比較抽成 `addtrack::compare`，G2 與 G3 共用。
+  - 預估時間（未實測）：complete＝base 模型估計（見 G2）＋ htdemucs CPU 52.7 秒/120 秒；120 秒約 3 分 43 秒。turbo cover＝G2 的 turbo＋分軌估計，120 秒約 1 分 55 秒。6 軌模型沒量過，暫用同一個數字。
+  - 測試（`cargo test`）：類別檢查（空、重複、未知）與排序、complete 的 spec（base 參數、classes、instruction）、turbo 的 caption 與 cover 參數、含和聲時不是純器樂、經 E5 來源處理後 worker 收到 classes 與 instruction；類別 → demucs 模型與分軌、從分軌作品挑要放的分軌（4 軌作品沒有吉他）；略過安靜分軌；`Pending` 新欄位與舊檔；settle 一次放多條分軌軌、從 0 秒、空位不夠改放整段、狀態函式被告知剩餘空位、沒空位只留作品庫；量測（同 BPM 點擊聲符合、不同 BPM 不符合、長度差、報告 JSON 與 G2 同形）。worker 的 complete 參數與 base 檢查以臨時 stub 手動跑過（未加入 CI）。
+  - 限制：GPU 上 complete 的時間、顯存、是否 OOM、伴奏是否真的跟著來源都還沒量（G0）。ACE-Step complete 的輸出是否包含來源本身的聲部未查證；若包含，來源樂器所在的分軌不會放進混音（只放所選類別），但所選類別與來源同在一個分軌時（例：來源是鋼琴、又選了鍵盤）會一起放進來。分軌只有 demucs 的 4／6 類，弦樂、木管、銅管、合成器、音效都在「其他」，所以選了其中幾類也只會得到一條「其他」軌。turbo cover 的伴奏是整首重新演奏的結果，鼓、貝斯以外的分軌可能含重新生成的主旋律。BPM 偵測對沒有明顯起音的素材可能偏差（量測值照實列出）。放入新軌只在混音開著時進行。
 
 ### G4：AI 抽軌（extract，併入 E6g 細分軌）
 - 內容：E6g 細分軌的實驗層：demucs／RoFormer 分不出來的類別（strings、brass、woodwinds、synth）改用 base 的 extract，一次抽一類；殘差軌讓所有軌加總等於原混音。
@@ -150,6 +161,10 @@ Nusic Studio 是**音樂編輯製作程式**，AI 生成是其中一項工具，
 - 2026-12-12 G2 結果沿用 G1 的 `Mix.pending` 與 `perform_settle`（`Pending` 加選用欄位 `add`），不另開一套機制；量測寫在放入的作品資料夾 `addtrack.json`。
 - 2026-12-12 G2 編輯器入口建立新混音（第 1 軌＝來源版本），版本有編輯清單時不提供，避免混音播放未編輯版本而對不齊。
 - 2026-12-12 G2 預估時間用 E5 已量過的 turbo 與分軌數字推算（lego 另加 CFG ×2、50 步、90 秒載入），畫面註明未實測。
+- 2026-12-12 G3 與 G2 同樣在 G0 之前先做、標成「實驗性」：complete（base）與 turbo cover 兩種做法由使用者選，**預設 turbo cover**，等 G0 再改預設。turbo 沒有 complete 的對應任務，備案用 cover（保留來源的旋律與結構、能對齊），UI 明寫 cover 是重新演奏來源而不是只加伴奏。
+- 2026-12-12 G3 放進混音的是「所選類別所在的分軌」，不是全部分軌：來源本身（或 cover 重新演奏的旋律）多半落在沒選的分軌，不放進混音就不會和原軌重疊；其他分軌留在作品庫可查。能量占比 < 1% 的分軌不放。
+- 2026-12-12 G3 空位規則：送出時和 G1／G2 一樣只要求 1 個空位（pending 佔 1 格）；完成時若空位少於要放的分軌數，不分軌、整段伴奏放成 1 軌並提示（混音上限 8 軌）。為此 `perform::settle` 的狀態函式改成收到剩餘空位，`JobState` 加 `Accomp`，仍沿用同一套 pending 機制。
+- 2026-12-12 G3 量測以整段伴奏對來源（BPM、長度、起點），不逐條分軌量；分軌只列能量占比。比較函式抽成 `addtrack::compare` 給 G2／G3 共用。
 
 ## 待決事項
 

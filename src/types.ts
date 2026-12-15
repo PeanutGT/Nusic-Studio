@@ -379,7 +379,7 @@ export type ChordSuggestion = {
   mean_r: number | null;
 };
 /** A queued AI performance of a MIDI track (G1, Rust `perform::Pending`). */
-export type PerformPending = { job: string; name: string; strength: number; add?: AddPending | null };
+export type PerformPending = { job: string; name: string; strength: number; add?: AddPending | null; accomp?: AccompPending | null };
 /** G2 add-one-instrument method (Rust `addtrack::Method`). */
 export type AddMethod = "lego" | "turbo_filter";
 /** An added instrument on its way into the mix (Rust `addtrack::AddPending`). */
@@ -401,7 +401,29 @@ export type AddMeasures = {
   leak: number | null;
   stem_shares: [string, number][];
 };
-/** What `enqueue_add_track` returns; the editor also gets the new mix. */
+/** G3 accompaniment method (Rust `accomp::Method`). */
+export type AccompMethod = "complete" | "turbo_cover";
+/** An accompaniment on its way into the mix (Rust `accomp::AccompPending`). */
+export type AccompPending = { classes: string[]; method: AccompMethod };
+/** How an accompaniment compares with its source (Rust `accomp::AccompMeasures`, `Compare` flattened). */
+export type AccompMeasures = {
+  classes: string[];
+  method: AccompMethod;
+  bpm: number | null;
+  source_bpm: number | null;
+  bpm_diff: number | null;
+  bpm_ok: boolean | null;
+  seconds: number;
+  source_seconds: number;
+  length_diff_s: number;
+  length_ok: boolean;
+  lag_s: number | null;
+  placed: string[];
+  silent: string[];
+  stem_shares: [string, number][];
+  full_only: boolean;
+};
+/** What `enqueue_add_track` / `enqueue_accomp` return; the editor also gets the new mix. */
 export type AddQueued = { pending: PerformPending; estimate_s: number; mix_id?: string; mix_name?: string };
 /** The ACE-Step base model download (Rust `basemodel::Status`). */
 export type BaseModelStatus = {
@@ -432,6 +454,11 @@ export type PerformSettled = PerformPending & {
   reason: string | null;
   measures: PerformMeasures | null;
   added: AddMeasures | null;
+  /** G3: more tracks placed with `track` (the other stems). */
+  more: MixTrack[];
+  /** G3: no room for the stems, so the full accompaniment went on one track. */
+  full_only: boolean;
+  accomp_measures: AccompMeasures | null;
 };
 export type MixSummary = { id: string; name: string; tracks: number; modified: string };
 /** What a clip actually plays: its length and fades after trimming and crossfades. */
