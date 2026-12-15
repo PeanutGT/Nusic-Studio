@@ -26,6 +26,7 @@ pub mod pyrandom;
 pub mod queue;
 pub mod record;
 pub mod soundfont;
+pub mod stemkind;
 pub mod stems;
 pub mod takes;
 pub mod transcribe;

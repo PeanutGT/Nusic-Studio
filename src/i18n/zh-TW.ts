@@ -239,7 +239,11 @@ export const zhTW = {
     cancelled: "已取消。",
     busyOther: "另一首正在分軌或安裝中。",
     hint: "來源是目前試聽到的版本（套用編輯清單，不含母帶）。RTX 3050 4GB 實測（120 秒，htdemucs）：GPU 20.7 秒、顯存約 0.9 GB；CPU 52.7 秒。生成進行中時「自動」會改用 CPU。",
-    names: { drums: "鼓", bass: "貝斯", other: "其他", vocals: "人聲", guitar: "吉他", piano: "鋼琴" } as Record<string, string>,
+    names: {
+      drums: "鼓", bass: "貝斯", other: "其他", vocals: "人聲", guitar: "吉他", piano: "鋼琴",
+      kick: "大鼓", snare: "小鼓", toms: "筒鼓", hihat: "腳踏鈸", ride: "疊音鈸", crash: "碎音鈸",
+      lead_vocals: "主唱", backing_vocals: "和聲", strings: "弦樂", brass: "銅管", woodwinds: "木管", synth: "合成器", residual: "殘差",
+    } as Record<string, string>,
     from: (title: string, v: number) => `分軌自 ${title} 版本 ${v}`,
   },
   fineSep: {
@@ -306,15 +310,26 @@ export const zhTW = {
     title: "轉成 MIDI",
     needStems: "先用上面的「分軌」把這首分成鼓、貝斯、其他、人聲，再打開分軌產生的新作品轉成 MIDI。",
     notInstalled: "轉譜需要外掛（nnAudio 與 Transkun，約 55 MB），裝在引擎資料夾，沿用 ACE-Step 的 PyTorch；basic-pitch（75 KB）與 ADTOF（3.6 MB）的權重第一次使用時下載。",
-    models: { "basic-pitch": "basic-pitch", transkun: "Transkun（鋼琴專用）" } as Record<string, string>,
+    models: { "basic-pitch": "basic-pitch", transkun: "Transkun（鋼琴專用）", adtof: "ADTOF", onset: "起音偵測" } as Record<string, string>,
+    chooseHelp: "每個分軌可勾一個或多個轉譜器：勾多個會各轉一份，在下面的表格比較量測值後選一個建立混音。不勾＝這軌不轉。",
+    noAddon: "只勾「起音偵測」的分軌（大鼓、小鼓等細分軌）不需要外掛。",
+    pick: "用這個",
+    rebuildPicks: "用選的結果重建混音",
+    drumHits: (classes: Record<string, number>) =>
+      Object.entries(classes)
+        .map(([k, n]) => `${({ "35": "大鼓", "36": "大鼓", "38": "小鼓", "42": "腳踏鈸", "47": "筒鼓", "49": "鈸", "51": "疊音鈸" } as Record<string, string>)[k] ?? "GM"} ${k}：${n}`)
+        .join("、"),
+    onsetCell: (f1: number | null, hits: number, onsets: number) => `${f1 == null ? "—" : f1.toFixed(2)}（${hits}／${onsets}）`,
+    onsetHelp: "對齊 F1：轉出的打擊（相隔 30 ms 內算一次）和分軌音訊偵測到的起音（10 ms 視窗能量比前 20 ms 高 6 dB 以上，且不低於最響一擊 30 dB）在 ±50 ms 內一對一配對，取精確率與召回率的調和平均；括號是打擊數／起音數。「起音偵測」本身就是用同一個偵測器，所以接近 1 是必然的，這一欄用來看 ADTOF 和音訊差多少。",
+    programHelp: "GM 樂器：依分軌類型預設（弦樂 48、銅管 61、主唱 53、和聲 52…）；木管有一成以上的音低於 C4 用單簧管 71，否則長笛 73；合成器平均同時發音 2.5 個以上用 Pad 89，否則 Lead 80。可在鋼琴捲簾改。",
     noTranskun: "鋼琴專用的 Transkun 還沒安裝（較早安裝的外掛沒有它）。",
     reinstall: "重新安裝外掛",
     install: "安裝轉譜外掛",
     start: (n: number) => `把 ${n} 軌轉成 MIDI`,
-    phase: { preparing: "準備", measuring: "量測各軌音量", loading_model: "載入模型", transcribing: "轉譜中", writing: "建立混音", installing: "安裝中" } as Record<string, string>,
+    phase: { preparing: "準備", measuring: "量測各軌音量", onsets: "起音偵測", loading_model: "載入模型", transcribing: "轉譜中", writing: "建立混音", installing: "安裝中" } as Record<string, string>,
     done: (secs: number | null, device: string | null, bpm: number, perBar: number) =>
-      `完成${secs == null ? "" : `，${secs.toFixed(1)} 秒`}${device ? `（${device.toUpperCase()}）` : ""}。速度 ${bpm} BPM、每小節 ${perBar} 拍。已在混音分頁建立新混音：每個分軌一條 MIDI 軌，原音放在後面的靜音軌可對照。`,
-    cols: { stem: "分軌", level: "音量 dBFS", model: "轉譜器", notes: "音符數", range: "音域", poly: "最多同時發音", chroma: "chroma r" },
+      `完成${secs == null ? "" : `，${secs.toFixed(1)} 秒`}${device ? `（${device.toUpperCase()}）` : ""}。速度 ${bpm} BPM、每小節 ${perBar} 拍。已在混音分頁建立新混音：每個分軌一條 MIDI 軌（細分的鼓件合成一條鼓軌），原音放在後面的靜音軌可對照。`,
+    cols: { stem: "分軌", level: "音量 dBFS", model: "轉譜器", notes: "音符數", range: "音域", poly: "最多同時發音", chroma: "chroma r", hits: "各鼓件打擊數", onset: "起音對齊 F1", program: "GM 樂器", pick: "建立混音用" },
     chromaHelp: "音符的音級（每 0.09 秒）和分軌音訊 chroma 的皮爾森相關係數，只算分軌有聲音的時間；代表和音訊的一致程度，泛音與漏音也會算進去，不等於轉譜正確率。鼓不計算。",
     lastRun: (bpm: number, perBar: number) => `上次轉譜：速度 ${bpm} BPM、每小節 ${perBar} 拍。`,
     snap: "對齊格線",
@@ -327,7 +342,7 @@ export const zhTW = {
     drumKeys: (lo: number, hi: number) => `GM 鼓 ${lo}–${hi}`,
     failed: "轉譜失敗：",
     busyOther: "另一首正在轉譜或安裝中。",
-    hint: "鼓用 ADTOF（大鼓、小鼓、筒鼓、腳踏鈸、銅鈸），鋼琴預設用 Transkun（含力度；RTX 3050 實測 120 秒鋼琴軌 GPU 25.6 秒、顯存約 1.2 GB，CPU 92.9 秒），其他分軌用 basic-pitch（貝斯限 E1–G4）；可逐軌改。音量（每 0.4 秒 RMS 的第 95 百分位）低於 -45 dBFS 的分軌不轉譜。時間換成拍子用分軌來源偵測到的速度（偵測不到時用生成設定的 BPM），第一小節從偵測到的第一拍開始。RTX 3050 4GB 實測（120 秒，鼓＋貝斯＋其他三軌，含載入）：GPU 6.8 秒、顯存多用約 0.45 GB；CPU 19.6 秒。音符可在混音的鋼琴捲簾修改；混音的匯出區可把所有 MIDI 軌匯出成一個多軌 .mid。改「對齊格線」後按「重建混音」會用上次轉出的音符另開一個混音，不必重跑模型。",
+    hint: "鼓用 ADTOF（大鼓、小鼓、筒鼓、腳踏鈸、銅鈸），鋼琴預設用 Transkun（含力度；RTX 3050 實測 120 秒鋼琴軌 GPU 25.6 秒、顯存約 1.2 GB，CPU 92.9 秒），其他分軌用 basic-pitch（貝斯限 E1–G4）；可逐軌改。音量（每 0.4 秒 RMS 的第 95 百分位）低於 -45 dBFS 的分軌不轉譜。時間換成拍子用分軌來源偵測到的速度（偵測不到時用生成設定的 BPM），第一小節從偵測到的第一拍開始。RTX 3050 4GB 實測（120 秒，鼓＋貝斯＋其他三軌，含載入）：GPU 6.8 秒、顯存多用約 0.45 GB；CPU 19.6 秒。音符可在混音的鋼琴捲簾修改；混音的匯出區可把所有 MIDI 軌匯出成一個多軌 .mid。改「對齊格線」後按「重建混音」會用上次轉出的音符另開一個混音，不必重跑模型。細分軌作品（E6g）：大鼓、小鼓、筒鼓、腳踏鈸、疊音鈸、碎音鈸預設用起音偵測（在電腦上算、不需模型），直接放在對應的 GM 鼓鍵（36／38／47／42／51／49），力度依每一擊的峰值（最響一擊 127，低 30 dB 為 1），所有鼓件合成一條鼓軌；主唱、和聲用 basic-pitch（限 75–1100 Hz）；弦樂、銅管、木管、合成器用 basic-pitch 並預設對應的 GM 樂器；殘差軌預設不轉。",
   },
   fx: {
     title: "效果（壓縮、延遲、殘響）",

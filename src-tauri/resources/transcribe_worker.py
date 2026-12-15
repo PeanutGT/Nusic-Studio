@@ -3,13 +3,16 @@ numpy, scipy and soundfile), with the transcription add-on folder (nnAudio) firs
 The models live in `resources/transcribe/` next to this file; their weights are downloaded into
 `--models` on first use and checked against a SHA-256.
 
-    <ace-python> transcribe_worker.py --stem drums=drums.flac --model drums=adtof
-        --stem piano=piano.flac --model piano=transkun ... --out DIR --models DIR [--device auto|cuda|cpu]
+    <ace-python> transcribe_worker.py --job '{"key": "piano.transkun", "stem": "piano",
+        "model": "transkun", "path": "piano.flac"}' --job ... --out DIR --models DIR [--device auto|cuda|cpu]
 
-Models: adtof (drums), basic-pitch (any pitched stem; bass limited to its range), transkun (piano,
-the add-on's `transkun` package with its own weights). A stem without --model: adtof for drums,
-else basic-pitch.
-Writes DIR/<stem>.json: {stem, model, drums, notes: [{pitch, start, end, velocity}]} (seconds).
+One --job per (stem, transcriber) result (E7d: a stem may have several, to compare). A job has
+`key` (the notes file name without .json), `stem`, `model` and `path`, and for basic-pitch
+optionally `min_freq` / `max_freq` (Hz; Rust's stem-kind table sets them, e.g. bass, voice).
+Models: adtof (drums: a kit, or one DrumSep kit piece — Rust keeps that piece's class),
+basic-pitch (any pitched stem), transkun (piano, the add-on's `transkun` package with its own
+weights). Onset detection for kit pieces runs in Rust, not here.
+Writes DIR/<key>.json: {stem, model, drums, notes: [{pitch, start, end, velocity}]} (seconds).
 Events on stdout, one JSON object per line:
     phase {name, pct}      name: loading_model | transcribing
     result {files, models, device, elapsed_s}
@@ -41,8 +44,7 @@ WEIGHTS = {
         "1bc986e596ec47ba0b44916f87cd4a39f0b2bec23596df3fb5d0e87749217320",
     ),
 }
-# per pitched stem: basic-pitch's frequency limits (Hz); bass E1 (41 Hz) .. G4 (392 Hz)
-RANGES = {"bass": (38.0, 400.0)}
+MODELS = ("adtof", "basic-pitch", "transkun")
 
 
 def emit(event: str, **fields) -> None:
@@ -129,17 +131,31 @@ def velocity(amplitude: float) -> int:
     return max(1, min(127, int(round(127 * amplitude))))
 
 
+def parse_job(text: str) -> dict:
+    job = json.loads(text)
+    for field in ("key", "stem", "model", "path"):
+        if not isinstance(job.get(field), str) or not job[field]:
+            raise ValueError(f"job without {field}: {text}")
+    if job["model"] not in MODELS:
+        raise ValueError(f"unknown model {job['model']!r}")
+    if any(c in job["key"] for c in "/\\"):
+        raise ValueError(f"bad key {job['key']!r}")
+    return job
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--stem", action="append", required=True, help="name=path")
-    ap.add_argument("--model", action="append", default=[], help="name=adtof|basic-pitch|transkun")
+    ap.add_argument("--job", action="append", required=True, help="JSON: key, stem, model, path[, min_freq, max_freq]")
     ap.add_argument("--out", required=True)
     ap.add_argument("--models", required=True)
     ap.add_argument("--device", default="auto")
     a = ap.parse_args()
     t0 = time.time()
-    stems = [tuple(s.split("=", 1)) for s in a.stem]
-    chosen = dict(m.split("=", 1) for m in a.model)
+    try:
+        jobs = [parse_job(j) for j in a.job]
+    except ValueError as exc:
+        emit("error", code="bad_job", message=str(exc))
+        return 2
     try:
         import torch
         import basic_pitch
@@ -153,27 +169,26 @@ def main() -> int:
     loaded: dict = {}
     files, models = {}, {}
     try:
-        for i, (name, path) in enumerate(stems):
-            drums = name == "drums"
-            model = chosen.get(name) or ("adtof" if drums else "basic-pitch")
+        for i, job in enumerate(jobs):
+            model, path = job["model"], job["path"]
             if model not in loaded:
-                emit("phase", name="loading_model", pct=round(0.02 + 0.9 * i / len(stems), 3))
+                emit("phase", name="loading_model", pct=round(0.02 + 0.9 * i / len(jobs), 3))
                 if model == "transkun":
                     loaded[model] = load_transkun(device)
                 else:
                     loaded[model] = {"adtof": adtof, "basic-pitch": basic_pitch}[model].load_model(weights(Path(a.models), model), device)
-            emit("phase", name="transcribing", pct=round(0.05 + 0.9 * i / len(stems), 3))
+            emit("phase", name="transcribing", pct=round(0.05 + 0.9 * i / len(jobs), 3))
             if model == "transkun":
                 notes = [{"pitch": p, "start": round(s, 4), "end": round(e, 4), "velocity": max(1, min(127, v))} for s, e, p, v in sorted(transkun_notes(loaded[model], path, device))]
-            elif drums:
+            elif model == "adtof":
                 hits = adtof.transcribe(loaded[model], load_mono(path, 44_100), device)
                 notes = [{"pitch": k, "start": round(t, 4), "end": round(t + 0.1, 4), "velocity": velocity(0.3 + 0.7 * act)} for t, k, act in hits]
             else:
-                lo, hi = RANGES.get(name, (None, None))
-                ev = basic_pitch.transcribe(loaded[model], load_mono(path, basic_pitch.AUDIO_SAMPLE_RATE), device, min_freq=lo, max_freq=hi)
+                ev = basic_pitch.transcribe(loaded[model], load_mono(path, basic_pitch.AUDIO_SAMPLE_RATE), device, min_freq=job.get("min_freq"), max_freq=job.get("max_freq"))
                 notes = [{"pitch": p, "start": round(s, 4), "end": round(e, 4), "velocity": velocity(amp)} for s, e, p, amp in sorted(ev)]
-            (out / f"{name}.json").write_text(json.dumps({"stem": name, "model": model, "drums": drums and model == "adtof", "notes": notes}), encoding="utf-8")
-            files[name], models[name] = f"{name}.json", model
+            key = job["key"]
+            (out / f"{key}.json").write_text(json.dumps({"stem": job["stem"], "model": model, "drums": model == "adtof", "notes": notes}), encoding="utf-8")
+            files[key], models[key] = f"{key}.json", model
     except Exception as exc:  # noqa: BLE001
         msg = f"{exc.__class__.__name__}: {exc}"
         code = "oom" if "out of memory" in msg.lower() else "transcribe"

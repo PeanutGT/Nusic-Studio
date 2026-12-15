@@ -1319,17 +1319,35 @@ async fn transcribe_last(state: State<'_, AppState>, id: String) -> Result<Optio
     Ok(studio::transcribe::last_run(&take).map(|(_, summary)| summary))
 }
 
-/// Tidy the last transcription's notes again (snap to a grid…) into a new mix, without the models.
+/// Tidy the last transcription's notes again (snap to a grid…) into a new mix, without the models;
+/// `picks` chooses which transcriber's result each stem uses (E7d), else the last picks are kept.
 #[tauri::command]
-async fn transcribe_rebuild(state: State<'_, AppState>, id: String, tidy: studio::transcribe::Tidy) -> Result<Value, EngineError> {
+async fn transcribe_rebuild(state: State<'_, AppState>, id: String, tidy: studio::transcribe::Tidy, picks: Option<std::collections::BTreeMap<String, String>>) -> Result<Value, EngineError> {
     let take = state.library()?.get(&id).ok_or_else(|| err(format!("unknown take '{id}'")))?;
-    let (run, _) = studio::transcribe::last_run(&take).ok_or_else(|| EngineError::new("transcribe", "this take has not been transcribed yet", ""))?;
+    let (mut run, _) = studio::transcribe::last_run(&take).ok_or_else(|| EngineError::new("transcribe", "this take has not been transcribed yet", ""))?;
+    if let Some(p) = picks {
+        run.picks.extend(p);
+    }
     let ws = state.ws();
     tauri::async_runtime::spawn_blocking(move || studio::transcribe::assemble(&ws, &take, &run, &tidy))
         .await
         .map_err(|e| err(e.to_string()))?
         .map(|(_, summary)| summary)
         .map_err(|e| EngineError::new("transcribe", e, ""))
+}
+
+/// What transcription does with each kind of stem (E7d): transcribers (default first), GM program
+/// or drum key, and whether it is transcribed by default.
+#[tauri::command]
+fn transcribe_kinds() -> Vec<Value> {
+    studio::stemkind::KINDS
+        .iter()
+        .map(|k| {
+            let mut v = serde_json::to_value(k).unwrap_or(Value::Null);
+            v["transcribers"] = serde_json::json!(studio::stemkind::transcribers(k));
+            v
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -1828,6 +1846,7 @@ pub fn run() {
             transcribe_cancel,
             transcribe_last,
             transcribe_rebuild,
+            transcribe_kinds,
             knob_table,
             set_setting,
             unset_setting,
