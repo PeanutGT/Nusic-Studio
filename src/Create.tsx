@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { t } from "./i18n";
 import { Explain, Pro, useMode } from "./mode";
 import { KnobInput, fmtVal, layerLabel, parseKnob, rangeOf } from "./knobs";
+import Guided from "./Guided";
+import { STEPS, loadOpen, loadState, saveOpen } from "./guidedFlow";
 import {
   errorText,
   type CaptionPart,
@@ -11,7 +13,9 @@ import {
   type Overview,
   type Plan,
   type PlanInput,
+  type QueueView,
   type Style,
+  type Take,
 } from "./types";
 
 type Mark = "use" | "avoid";
@@ -98,9 +102,44 @@ function SendOut({ plan, onEditCaption }: { plan: Plan; onEditCaption: (() => vo
   );
 }
 
-/** The create page: description, style, moods, instruments, use, length; advanced fields and
+type CreateProps = {
+  overview: Overview;
+  queue: QueueView;
+  takes: Take[];
+  onTakesChanged: () => void;
+  onOpenMix: (id: string) => void;
+  onOpenTake: (id: string) => void;
+};
+
+/** The create page: the guided flow (H3) when it is open, else the form below. */
+export default function Create(props: CreateProps) {
+  const [guided, setGuided] = useState(loadOpen);
+  const toggle = (open: boolean) => {
+    saveOpen(open);
+    setGuided(open);
+  };
+  if (guided) return <Guided {...props} onClose={() => toggle(false)} />;
+  // where an earlier flow stopped, if it got past choosing a purpose
+  const saved = loadState();
+  const resumeAt = saved.purpose ? saved.step : null;
+  return (
+    <>
+      <section className="card guided-entry">
+        <button className="primary big" onClick={() => toggle(true)}>
+          {resumeAt ? t.guided.resume(t.guided.steps[resumeAt]) : t.guided.open}
+        </button>
+        <p className="muted small-text">
+          {t.guided.openHint} {STEPS.map((st) => t.guided.steps[st]).join(" → ")}
+        </p>
+      </section>
+      <CreateForm overview={props.overview} />
+    </>
+  );
+}
+
+/** The create form: description, style, moods, instruments, use, length; advanced fields and
  *  per-take generation settings; a live preview of what will be sent; queue. */
-export default function Create({ overview }: { overview: Overview }) {
+function CreateForm({ overview }: { overview: Overview }) {
   const styles = useMemo(
     () => [...overview.styles].sort((a, b) => Number(b.id === "from-description") - Number(a.id === "from-description")),
     [overview.styles],

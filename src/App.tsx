@@ -36,6 +36,7 @@ export default function App() {
   const [queue, setQueue] = useState<QueueView>({ jobs: [], current: null });
   const [takes, setTakes] = useState<Take[]>([]);
   const [focusTake, setFocusTake] = useState<{ id: string } | null>(null);
+  const [focusMix, setFocusMix] = useState<{ id: string } | null>(null);
   const [actionError, setActionError] = useState("");
   // First-run wizard: shown while the engine is not set up, unless the person chose to skip it.
   const [setup, setSetup] = useState<"checking" | "show" | "hide">("checking");
@@ -105,6 +106,10 @@ export default function App() {
     setFocusTake({ id });
     setView("library");
   };
+  const openMix = (id: string) => {
+    setFocusMix({ id });
+    setView("mix");
+  };
 
   const settingsChanged = () => {
     loadOverview();
@@ -154,6 +159,7 @@ export default function App() {
               className={view === v ? "tab on" : "tab"}
               onClick={() => {
                 setFocusTake(null);
+                setFocusMix(null);
                 setView(v);
               }}
             >
@@ -208,9 +214,9 @@ export default function App() {
         ) : !overview ? (
           <p className="muted">{t.loading}</p>
         ) : view === "create" ? (
-          <Create overview={overview} />
+          <Create overview={overview} queue={queue} takes={takes} onTakesChanged={loadTakes} onOpenMix={openMix} onOpenTake={openTake} />
         ) : view === "mix" ? (
-          <Mixer takes={takes} presets={overview.loudness_presets} tones={overview.tone_presets ?? []} onTakesChanged={loadTakes} />
+          <Mixer takes={takes} presets={overview.loudness_presets} tones={overview.tone_presets ?? []} focus={focusMix} onTakesChanged={loadTakes} />
         ) : (
           <Library
             takes={takes}

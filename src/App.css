@@ -1780,3 +1780,106 @@ button.ms.on {
 .addtrack progress {
   width: 100%;
 }
+
+/* ---- H3 guided flow ---- */
+.guided-entry {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.guided-entry p {
+  margin: 0;
+}
+button.big {
+  padding: 10px 18px;
+  font-size: 1.05rem;
+  white-space: nowrap;
+}
+.grow-space {
+  flex: 1;
+}
+.guided-head h2 {
+  margin: 0;
+}
+.guided-steps {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0;
+  margin: 12px 0;
+}
+.guided-steps .step {
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 0.9rem;
+}
+.guided-steps .step .n {
+  color: var(--muted);
+  margin-right: 2px;
+}
+.guided-steps .step.done {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.guided-steps .step.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.guided-steps .step.on .n {
+  color: inherit;
+}
+.guided-body {
+  margin: 12px 0;
+}
+.guided-body audio {
+  width: 100%;
+  margin: 8px 0;
+}
+.guided-nav {
+  border-top: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
+  padding-top: 12px;
+}
+.ab {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.ab-side {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--fg) 14%, transparent);
+  border-radius: 8px;
+}
+.ab-side.on {
+  border-color: var(--accent);
+}
+.guided-tracks {
+  border-collapse: collapse;
+  margin-bottom: 8px;
+}
+.guided-tracks th {
+  text-align: left;
+  padding-right: 16px;
+  font-weight: 600;
+}
+.guided-tracks td {
+  padding: 2px 10px 2px 0;
+}
+label.inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+.purposes {
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+}
+@media (max-width: 640px) {
+  .guided-entry {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
