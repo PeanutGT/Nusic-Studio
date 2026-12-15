@@ -240,11 +240,44 @@ export type TranscribeStatus = StemsStatus & {
 /** What a transcription measured (also kept with the take, see `transcribe_last`). */
 export type TranscribeReport = {
   tempo: { bpm: number; beats_per_bar: number; offset: number };
-  parts: { stem: string; model: string; notes: number; low: number | null; high: number | null; max_polyphony: number; level_db: number | null; chroma_r: number | null }[];
+  /** One row per transcriber result (E7d: a stem may have several; `picked` is the one in the mix, absent before E7d = picked). */
+  parts: TranscribePart[];
+  /** Transcriber picked per stem (E7d). */
+  picks?: Record<string, string>;
   skipped: { stem: string; level_db: number }[];
   gate_db: number;
   elapsed_s: number | null;
   mix?: string;
+};
+
+export type TranscribePart = {
+  stem: string;
+  model: string;
+  notes: number;
+  low: number | null;
+  high: number | null;
+  max_polyphony: number;
+  level_db: number | null;
+  chroma_r: number | null;
+  picked?: boolean;
+  drums?: boolean;
+  program?: number;
+  /** Drum hits per GM key. */
+  classes?: Record<string, number>;
+  /** Hits vs the stem's audio onsets (±50 ms). */
+  onset?: { hits: number; onsets: number; precision: number | null; recall: number | null; f1: number | null } | null;
+};
+
+/** What transcription does with a kind of stem (E7d, `transcribe_kinds`). */
+export type StemKindInfo = {
+  id: string;
+  label: string;
+  family: "kit" | "drum_part" | "pitched" | "residual";
+  program: number;
+  drum_note: number;
+  default_on: boolean;
+  /** The default first (piano: Transkun when installed). */
+  transcribers: string[];
 };
 
 /** EQ (milestone E4): low cut, low shelf, middle bell, high shelf, high cut. Cuts at 0 Hz are off. */

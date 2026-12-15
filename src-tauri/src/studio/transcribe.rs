@@ -6,6 +6,12 @@
 //! here, in Rust: seconds become beats on the tempo detected from the separated source (E5's
 //! `musical.rs`), notes are tidied (overlaps on one key cut, optional snapping to a grid), and the
 //! mix is written. The notes files stay in the take's `midi/` folder.
+//!
+//! E7d: what each kind of stem gets (E6g's kit pieces, lead / backing vocals, extracted classes,
+//! the residual) is the table in `stemkind.rs`. Kit pieces are transcribed here by onset
+//! detection (`post::onsets`), without the add-on. A stem may run several transcribers: each
+//! result is a notes file `<stem>.<model>.json`, measured side by side, and `Run::picks` says
+//! which one each stem puts in the mix (rebuilt from the notes, without the models).
 
 use super::addon::{self, Runner};
 use super::json::write_json;
@@ -13,6 +19,8 @@ use super::midi::{MAX_NOTES, MidiPart, Note};
 use super::mix::{self, Clip, Mix, Tempo, Track};
 use super::post::audio::Audio;
 use super::post::musical;
+use super::post::onsets;
+use super::stemkind::{self, Family};
 use crate::setup::exec::Cmd;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,17 +34,6 @@ pub use super::addon::{State, Status};
 /// and scipy, which ACE-Step's environment has). basic-pitch and ADTOF are in
 /// `resources/transcribe/`; Transkun (piano, MIT) comes as its package with its 56 MB weights.
 pub const PACKAGES: [&str; 3] = ["nnAudio==0.3.3", "transkun==2.0.1", "moduleconf==0.1.4"];
-/// Transcribers a pitched stem can use; drums always use ADTOF.
-pub const PITCHED: [&str; 2] = ["basic-pitch", "transkun"];
-/// Folder name a stem-separation variant carries in `meta.json` → (track name, GM program, drums).
-const STEMS: [(&str, &str, u8, bool); 6] = [
-    ("drums", "鼓", 0, true),
-    ("bass", "貝斯", 33, false),
-    ("other", "其他", 0, false),
-    ("vocals", "人聲", 53, false),
-    ("guitar", "吉他", 25, false),
-    ("piano", "鋼琴", 0, false),
-];
 /// Length given to drum hits (beats): transcribers only report the onset.
 const DRUM_BEATS: f64 = 0.25;
 
@@ -83,33 +80,60 @@ pub fn has_transkun(site: &Path) -> bool {
     site.join("transkun").join("pretrained").join("2.0.pt").is_file() && site.join("moduleconf").is_dir()
 }
 
-/// The transcriber for each stem: drums → ADTOF; a choice from `PITCHED` where given; piano →
-/// Transkun when installed; everything else → basic-pitch.
-pub fn models_for(stems: &[String], chosen: Option<&BTreeMap<String, String>>, transkun: bool) -> Result<BTreeMap<String, String>, String> {
+/// One transcriber or several (E7d: several are run and compared; the first is picked first).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum Choice {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl Choice {
+    fn list(&self) -> Vec<String> {
+        match self {
+            Choice::One(m) => vec![m.clone()],
+            Choice::Many(v) => v.clone(),
+        }
+    }
+}
+
+/// The transcribers for each stem (see `stemkind`): the chosen ones where given (an empty list =
+/// the default), else the default. A whole kit is always ADTOF. Several transcribers on one stem
+/// each give a result to compare; duplicates are dropped.
+pub fn models_for(stems: &[String], chosen: Option<&BTreeMap<String, Choice>>, transkun: bool) -> Result<BTreeMap<String, Vec<String>>, String> {
     let mut out = BTreeMap::new();
     for stem in stems {
-        let model = if stem == "drums" {
-            "adtof".to_string()
-        } else if let Some(m) = chosen.and_then(|c| c.get(stem)) {
-            if !PITCHED.contains(&m.as_str()) {
-                return Err(format!("unknown transcriber '{m}' for {stem}"));
+        let kind = stemkind::of(stem);
+        let allowed = stemkind::transcribers(&kind);
+        let mut models: Vec<String> = vec![];
+        if kind.family != Family::Kit {
+            for m in chosen.and_then(|c| c.get(stem)).map(Choice::list).unwrap_or_default() {
+                if !allowed.contains(&m.as_str()) {
+                    return Err(format!("unknown transcriber '{m}' for {stem}"));
+                }
+                if m == stemkind::TRANSKUN && !transkun {
+                    return Err("Transkun is not installed: reinstall the transcription add-on".into());
+                }
+                if !models.contains(&m) {
+                    models.push(m);
+                }
             }
-            if m == "transkun" && !transkun {
-                return Err("Transkun is not installed: reinstall the transcription add-on".into());
-            }
-            m.clone()
-        } else if stem == "piano" && transkun {
-            "transkun".into()
-        } else {
-            "basic-pitch".into()
-        };
-        out.insert(stem.clone(), model);
+        }
+        if models.is_empty() {
+            models.push(stemkind::default_transcriber(&kind, transkun).to_string());
+        }
+        out.insert(stem.clone(), models);
     }
     Ok(out)
 }
 
+/// The notes file of one transcriber's result for one stem, in `<take>/midi/`.
+pub fn result_file(stem: &str, model: &str) -> String {
+    format!("{stem}.{model}.json")
+}
+
 /// A note as the worker reports it.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SecNote {
     pub pitch: u8,
     /// Seconds from the start of the stem.
@@ -124,7 +148,7 @@ fn d_velocity() -> u8 {
 }
 
 /// `<take>/midi/<stem>.json`, written by the worker.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StemNotes {
     pub stem: String,
     #[serde(default)]
@@ -233,16 +257,20 @@ pub fn to_part(stem: &StemNotes, program: u8, tempo: &Tempo, tidy: &Tidy) -> Mid
         }
         last.insert(notes[i].pitch, i);
     }
-    let mut notes: Vec<Note> = notes.into_iter().zip(keep).filter_map(|(n, k)| k.then_some(n)).collect();
-    if notes.len() > MAX_NOTES {
-        // keep the loudest, in time order
-        let mut by_vel: Vec<usize> = (0..notes.len()).collect();
-        by_vel.sort_by(|&a, &b| notes[b].velocity.cmp(&notes[a].velocity).then(a.cmp(&b)));
-        let mut idx: Vec<usize> = by_vel.into_iter().take(MAX_NOTES).collect();
-        idx.sort_unstable();
-        notes = idx.into_iter().map(|i| notes[i].clone()).collect();
+    let notes: Vec<Note> = notes.into_iter().zip(keep).filter_map(|(n, k)| k.then_some(n)).collect();
+    MidiPart { program, drums: stem.drums, soundfont: None, notes: keep_loudest(notes) }
+}
+
+/// At most `MAX_NOTES` (time-ordered) notes: the loudest, still in time order.
+fn keep_loudest(notes: Vec<Note>) -> Vec<Note> {
+    if notes.len() <= MAX_NOTES {
+        return notes;
     }
-    MidiPart { program, drums: stem.drums, soundfont: None, notes }
+    let mut by_vel: Vec<usize> = (0..notes.len()).collect();
+    by_vel.sort_by(|&a, &b| notes[b].velocity.cmp(&notes[a].velocity).then(a.cmp(&b)));
+    let mut idx: Vec<usize> = by_vel.into_iter().take(MAX_NOTES).collect();
+    idx.sort_unstable();
+    idx.into_iter().map(|i| notes[i].clone()).collect()
 }
 
 pub fn stats(stem: &str, model: &str, part: &MidiPart) -> PartStats {
@@ -304,8 +332,40 @@ pub fn chroma_r(audio: &Audio, part: &MidiPart, tempo: &Tempo) -> Option<f64> {
     (sxx > 0.0 && syy > 0.0).then(|| (sxy / (sxx * syy).sqrt() * 100.0).round() / 100.0)
 }
 
-fn stem_info(stem: &str) -> (&'static str, u8, bool) {
-    STEMS.iter().find(|s| s.0 == stem).map_or(("", 0, false), |s| (s.1, s.2, s.3))
+/// A kit piece transcribed by onset detection (E7d): every hit on the piece's GM drum key, with
+/// a velocity from its peak level (see `post::onsets`).
+pub fn onset_notes(stem: &str, audio: &Audio) -> StemNotes {
+    let kind = stemkind::of(stem);
+    let hits = onsets::detect(audio);
+    let notes = hits
+        .iter()
+        .zip(onsets::velocities(&hits))
+        .map(|(h, velocity)| SecNote { pitch: kind.drum_note, start: (h.time * 10_000.0).round() / 10_000.0, end: (h.time * 10_000.0).round() / 10_000.0 + 0.1, velocity })
+        .collect();
+    StemNotes { stem: stem.into(), model: stemkind::ONSET.into(), drums: true, notes }
+}
+
+/// The worker's notes made ready for the stem's kind: ADTOF run on one kit piece keeps only that
+/// piece's class (the rest is DrumSep's bleed) and puts it on the piece's own GM key (ADTOF has
+/// one cymbal class; the ride stem's hits become Ride 1).
+pub fn for_kind(mut notes: StemNotes, stem: &str) -> StemNotes {
+    let kind = stemkind::of(stem);
+    if kind.family == Family::DrumPart && notes.model == stemkind::ADTOF {
+        notes.notes.retain(|n| n.pitch == kind.adtof_class);
+        for n in &mut notes.notes {
+            n.pitch = kind.drum_note;
+        }
+    }
+    notes
+}
+
+/// Hits per GM drum key.
+pub fn drum_counts(part: &MidiPart) -> BTreeMap<u8, usize> {
+    let mut out = BTreeMap::new();
+    for n in &part.notes {
+        *out.entry(n.pitch).or_insert(0) += 1;
+    }
+    out
 }
 
 /// What a transcription produced, kept in `<take>/midi/transcription.json` so the notes can be
@@ -318,36 +378,75 @@ pub struct Run {
     /// Stems under the gate: `{stem, level_db}`.
     pub skipped: Vec<Value>,
     pub elapsed_s: Option<f64>,
-    /// (stem, variant, stem audio, notes file in `midi/`).
+    /// (stem, variant, stem audio, notes file in `midi/`): one per transcriber result, so a stem
+    /// may have several (E7d; before, one per stem).
     pub files: Vec<(String, i64, PathBuf, String)>,
+    /// The transcriber picked for the mix, per stem with several results; a stem not listed (or
+    /// an E7a–c run) uses its first result.
+    #[serde(default)]
+    pub picks: BTreeMap<String, String>,
 }
 
-/// Notes files → tidied parts → a new mix, plus the summary the UI shows (also written to
-/// `<take>/midi/transcription.json` with the run).
+/// Notes files → tidied parts → measurements of every result → a new mix of the picked result of
+/// each stem, plus the summary the UI shows (also written to `<take>/midi/transcription.json`
+/// with the run).
 pub fn assemble(ws: &Path, take: &Value, run: &Run, tidy: &Tidy) -> Result<(Mix, Value), String> {
     let out = PathBuf::from(take["dir"].as_str().unwrap_or("")).join("midi");
-    let mut parts = vec![];
+    let mut audio: BTreeMap<String, Option<Audio>> = BTreeMap::new();
+    let mut picked: BTreeMap<String, (i64, MidiPart, String)> = BTreeMap::new();
+    let mut order: Vec<String> = vec![];
     let mut report = vec![];
-    for (stem, variant, audio, file) in &run.files {
+    for (stem, variant, file_audio, file) in &run.files {
         let text = std::fs::read_to_string(out.join(file)).map_err(|e| format!("cannot read the {stem} notes: {e}"))?;
         let notes: StemNotes = serde_json::from_str(&text).map_err(|e| format!("bad {stem} notes: {e}"))?;
-        let (_, program, _) = stem_info(stem);
-        let part = to_part(&notes, program, &run.tempo, tidy);
-        let r = if part.drums { None } else { super::post::audio::decode(audio).ok().and_then(|a| chroma_r(&a, &part, &run.tempo)) };
+        let notes = for_kind(notes, stem);
+        let kind = stemkind::of(stem);
+        let mut part = to_part(&notes, kind.program, &run.tempo, tidy);
+        part.program = stemkind::program_for(&kind, &part.notes);
+        let a = audio.entry(stem.clone()).or_insert_with(|| super::post::audio::decode(file_audio).ok());
         let mut row = json!(stats(stem, &notes.model, &part));
         row["level_db"] = json!(run.levels.get(stem));
-        row["chroma_r"] = json!(r);
+        row["drums"] = json!(part.drums);
+        row["program"] = json!(part.program);
+        if part.drums {
+            // measured on the transcriber's own times (before tidying), against the stem's onsets
+            let hits: Vec<f64> = notes.notes.iter().map(|n| n.start).collect();
+            let onsets: Option<Vec<f64>> = a.as_ref().map(|a| onsets::detect(a).iter().map(|h| h.time).collect());
+            row["classes"] = json!(drum_counts(&part));
+            row["onset"] = json!(onsets.map(|o| onsets::alignment(&hits, &o, onsets::MATCH_S)));
+            row["chroma_r"] = Value::Null;
+        } else {
+            row["chroma_r"] = json!(a.as_ref().and_then(|a| chroma_r(a, &part, &run.tempo)));
+        }
+        let wanted = run.picks.get(stem);
+        let take_it = match (picked.get(stem), wanted) {
+            (None, _) => true,
+            (Some(_), Some(w)) => *w == notes.model,
+            (Some(_), None) => false,
+        };
+        if !order.contains(stem) {
+            order.push(stem.clone());
+        }
+        if take_it {
+            picked.insert(stem.clone(), (*variant, part, notes.model.clone()));
+        }
         report.push(row);
-        parts.push((stem.clone(), *variant, part));
     }
-    if parts.is_empty() {
+    if picked.is_empty() {
         return Err("the transcription worker wrote no notes".into());
     }
-    parts.truncate(mix::MAX_TRACKS);
+    for row in &mut report {
+        let stem = row["stem"].as_str().unwrap_or("").to_string();
+        row["picked"] = json!(picked.get(&stem).is_some_and(|p| row["model"] == p.2.as_str()));
+    }
+    let picks: BTreeMap<String, String> = picked.iter().map(|(s, p)| (s.clone(), p.2.clone())).collect();
+    let parts: Vec<(String, i64, MidiPart)> = order.iter().filter_map(|s| picked.remove(s).map(|(v, p, _)| (s.clone(), v, p))).collect();
     let title = take["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("track");
     let take_id = take["id"].as_str().unwrap_or("").to_string();
     let saved = mix::save(ws, &build_mix(format!("{title}（MIDI）"), &take_id, run.tempo.clone(), parts))?;
-    let summary = json!({"tempo": run.tempo, "parts": report, "skipped": run.skipped, "gate_db": GATE_DB, "elapsed_s": run.elapsed_s, "tidy": tidy, "mix": saved.id});
+    let summary = json!({"tempo": run.tempo, "parts": report, "picks": picks, "skipped": run.skipped, "gate_db": GATE_DB, "elapsed_s": run.elapsed_s, "tidy": tidy, "mix": saved.id});
+    let mut run = run.clone();
+    run.picks = picks;
     let _ = write_json(&out.join("transcription.json"), &json!({"run": run, "summary": summary}));
     Ok((saved, summary))
 }
@@ -359,22 +458,43 @@ pub fn last_run(take: &Value) -> Option<(Run, Value)> {
     Some((serde_json::from_value(v["run"].clone()).ok()?, v["summary"].clone()))
 }
 
+fn label(stem: &str) -> &str {
+    let l = stemkind::of(stem).label;
+    if l.is_empty() { stem } else { l }
+}
+
 /// The mix: one MIDI track per part, then (while there is room) each stem muted, for comparison.
+/// The parts of several kit pieces (DrumSep) share one drum track, as one GM kit plays them all.
 pub fn build_mix(name: String, take_id: &str, tempo: Tempo, parts: Vec<(String, i64, MidiPart)>) -> Mix {
-    let mut tracks: Vec<Track> = parts
-        .iter()
-        .map(|(stem, _, part)| {
-            let label = stem_info(stem).0;
-            Track { name: format!("{} MIDI", if label.is_empty() { stem.as_str() } else { label }), midi: Some(part.clone()), ..Default::default() }
-        })
-        .collect();
+    let drum_parts = parts.iter().filter(|p| p.2.drums).count();
+    let mut tracks: Vec<Track> = vec![];
+    let mut kit: Option<usize> = None;
+    for (stem, _, part) in &parts {
+        if part.drums && drum_parts > 1 {
+            if let Some(i) = kit {
+                let midi = tracks[i].midi.as_mut().expect("the kit track is MIDI");
+                midi.notes.extend(part.notes.iter().cloned());
+                continue;
+            }
+            kit = Some(tracks.len());
+            tracks.push(Track { name: format!("{} MIDI", label("drums")), midi: Some(part.clone()), ..Default::default() });
+            continue;
+        }
+        tracks.push(Track { name: format!("{} MIDI", label(stem)), midi: Some(part.clone()), ..Default::default() });
+    }
+    if let Some(i) = kit {
+        let midi = tracks[i].midi.as_mut().expect("the kit track is MIDI");
+        let mut notes = std::mem::take(&mut midi.notes);
+        notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
+        midi.notes = keep_loudest(notes);
+    }
+    tracks.truncate(mix::MAX_TRACKS);
     for (stem, variant, _) in &parts {
         if tracks.len() >= mix::MAX_TRACKS {
             break;
         }
-        let label = stem_info(stem).0;
         tracks.push(Track {
-            name: format!("{}（原音）", if label.is_empty() { stem.as_str() } else { label }),
+            name: format!("{}（原音）", label(stem)),
             mute: true,
             clips: vec![Clip { take: take_id.into(), variant: *variant, start: 0.0, offset: 0.0, length: None, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0 }],
             ..Default::default()
@@ -387,7 +507,7 @@ pub fn build_mix(name: String, take_id: &str, tempo: Tempo, parts: Vec<(String, 
 pub struct TranscribeInput {
     /// A stem-separation take (its variants carry `stem`).
     pub id: String,
-    /// Only these stems (default: all, at most `mix::MAX_TRACKS`).
+    /// Only these stems (default: every stem whose kind is on by default — all but the residual).
     #[serde(default)]
     pub stems: Option<Vec<String>>,
     /// auto | cuda | cpu
@@ -395,9 +515,10 @@ pub struct TranscribeInput {
     pub device: Option<String>,
     #[serde(default)]
     pub tidy: Option<Tidy>,
-    /// Transcriber per pitched stem (from `PITCHED`); see `models_for`.
+    /// Transcriber(s) per stem, one name or a list (several = results to compare); see
+    /// `models_for` and `stemkind::transcribers`.
     #[serde(default)]
-    pub models: Option<BTreeMap<String, String>>,
+    pub models: Option<BTreeMap<String, Choice>>,
 }
 
 /// Everything a transcription needs, gathered by the command.
@@ -446,9 +567,6 @@ impl Transcriber {
 
     /// Transcribe in the background; the result is a new mix (`Status::mix_id`).
     pub fn start(&self, job: Job) -> Result<(), String> {
-        if !installed(&job.site) {
-            return Err("the transcription add-on is not installed".into());
-        }
         let device = job.input.device.clone().unwrap_or_else(|| "auto".into());
         if !["auto", "cuda", "cpu"].contains(&device.as_str()) {
             return Err(format!("unknown device '{device}'"));
@@ -459,19 +577,24 @@ impl Transcriber {
         }
         let wanted: Vec<_> = match &job.input.stems {
             Some(s) => all.into_iter().filter(|(st, ..)| s.contains(st)).collect(),
-            None => all,
+            None => all.into_iter().filter(|(st, ..)| stemkind::of(st).default_on).collect(),
         };
         if wanted.is_empty() {
             return Err("no stems chosen".into());
         }
         let names: Vec<String> = wanted.iter().map(|w| w.0.clone()).collect();
-        models_for(&names, job.input.models.as_ref(), has_transkun(&job.site))?;
+        let models = models_for(&names, job.input.models.as_ref(), has_transkun(&job.site))?;
+        // onset detection runs here; everything else needs the add-on
+        if models.values().flatten().any(|m| stemkind::needs_worker(m)) && !installed(&job.site) {
+            return Err("the transcription add-on is not installed".into());
+        }
         let source = job.input.id.clone();
         self.0.spawn("transcription", source, "auto".into(), move |r| run(r, &job, &wanted, &device))
     }
 }
 
 fn run(runner: &Runner, job: &Job, stems: &[(String, i64, PathBuf)], device: &str) -> Result<String, String> {
+    let started = std::time::Instant::now();
     let dir = PathBuf::from(job.take["dir"].as_str().unwrap_or(""));
     let out = dir.join("midi");
     std::fs::create_dir_all(&out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
@@ -490,28 +613,48 @@ fn run(runner: &Runner, job: &Job, stems: &[(String, i64, PathBuf)], device: &st
     let stems = &loud[..];
     let names: Vec<String> = stems.iter().map(|s| s.0.clone()).collect();
     let models = models_for(&names, job.input.models.as_ref(), has_transkun(&job.site))?;
+    // (stem, variant, audio, notes file) in stem order, each stem's transcribers in order
+    let mut files: Vec<((String, i64, PathBuf, String), bool)> = vec![];
     let mut argv = job.python.clone();
     argv.push(job.script.to_string_lossy().into_owned());
-    for (stem, _, file) in stems {
-        argv.extend(["--stem".into(), format!("{stem}={}", file.display())]);
-        argv.extend(["--model".into(), format!("{stem}={}", models[stem])]);
+    let mut worker_jobs = 0;
+    for (stem, variant, file) in stems {
+        for model in &models[stem] {
+            let name = result_file(stem, model);
+            if stemkind::needs_worker(model) {
+                let range = stemkind::of(stem).range;
+                let spec = json!({"key": name.trim_end_matches(".json"), "stem": stem, "model": model, "path": file, "min_freq": range.map(|r| r.0), "max_freq": range.map(|r| r.1)});
+                argv.extend(["--job".into(), spec.to_string()]);
+                worker_jobs += 1;
+            } else {
+                runner.set(|s| s.phase = "onsets".into());
+                let notes = onset_notes(stem, &super::post::audio::decode(file)?);
+                write_json(&out.join(&name), &json!(notes)).map_err(|e| format!("cannot write the {stem} notes: {e}"))?;
+            }
+            files.push(((stem.clone(), *variant, file.clone(), name), stemkind::needs_worker(model)));
+        }
     }
-    argv.extend(["--out".into(), out.to_string_lossy().into_owned(), "--models".into(), models_dir(&job.site).to_string_lossy().into_owned()]);
-    argv.extend(["--device".into(), device.into()]);
-    let cmd = Cmd::new(argv, dir.clone()).env("PYTHONPATH", addon::pythonpath(&job.site));
-    let result = runner.run_worker(&cmd)?;
-    let used = result["device"].as_str().unwrap_or(device).to_string();
+    let mut used = "cpu".to_string();
+    let mut reported = Value::Null;
+    if worker_jobs > 0 {
+        argv.extend(["--out".into(), out.to_string_lossy().into_owned(), "--models".into(), models_dir(&job.site).to_string_lossy().into_owned()]);
+        argv.extend(["--device".into(), device.into()]);
+        let cmd = Cmd::new(argv, dir.clone()).env("PYTHONPATH", addon::pythonpath(&job.site));
+        let result = runner.run_worker(&cmd)?;
+        used = result["device"].as_str().unwrap_or(device).to_string();
+        reported = result["files"].clone();
+    }
+    // a result the worker did not report is not there
+    let files: Vec<(String, i64, PathBuf, String)> = files.into_iter().filter(|(f, worker)| !worker || reported[f.3.trim_end_matches(".json")].is_string()).map(|(f, _)| f).collect();
     runner.set(|s| (s.phase, s.pct, s.device) = ("writing".into(), 0.95, Some(used.clone())));
 
     let spec = &job.take["spec"];
     let planned = spec["bpm"].as_f64();
     let per_bar = spec["time_signature"].as_str().and_then(|t| t.split('/').next()?.trim().parse().ok()).or(spec["time_signature"].as_u64().map(|n| n as u32)).unwrap_or(4);
     let tempo = tempo_for(&job.source, planned, per_bar);
-    let files: Vec<(String, i64, PathBuf, String)> = stems
-        .iter()
-        .filter_map(|(stem, variant, audio)| Some((stem.clone(), *variant, audio.clone(), result["files"][stem].as_str()?.to_string())))
-        .collect();
-    let run = Run { tempo, levels, skipped, elapsed_s: result["elapsed_s"].as_f64(), files };
+    let picks = models.iter().filter_map(|(s, m)| Some((s.clone(), m.first()?.clone()))).collect();
+    let elapsed_s = Some((started.elapsed().as_secs_f64() * 10.0).round() / 10.0);
+    let run = Run { tempo, levels, skipped, elapsed_s, files, picks };
     let (saved, summary) = assemble(&job.ws, &job.take, &run, &job.input.tidy.unwrap_or_default())?;
     let take_id = job.take["id"].as_str().unwrap_or(&job.input.id).to_string();
     runner.set(|s| (s.mix_id, s.report) = (Some(saved.id.clone()), summary));
@@ -648,18 +791,97 @@ mod tests {
         assert_eq!(chroma_r(&a, &drums, &t), None);
     }
 
+    fn one(m: &BTreeMap<String, Vec<String>>, s: &str) -> String {
+        m[s].join("+")
+    }
+
     #[test]
     fn each_stem_gets_its_transcriber() {
         let stems: Vec<String> = ["drums", "bass", "piano", "guitar"].iter().map(|s| s.to_string()).collect();
         let m = models_for(&stems, None, true).unwrap();
-        assert_eq!((m["drums"].as_str(), m["bass"].as_str(), m["piano"].as_str(), m["guitar"].as_str()), ("adtof", "basic-pitch", "transkun", "basic-pitch"));
-        assert_eq!(models_for(&stems, None, false).unwrap()["piano"], "basic-pitch", "without Transkun installed");
-        let chosen = BTreeMap::from([("piano".to_string(), "basic-pitch".to_string()), ("guitar".to_string(), "transkun".to_string()), ("drums".to_string(), "basic-pitch".to_string())]);
+        assert_eq!((one(&m, "drums"), one(&m, "bass"), one(&m, "piano"), one(&m, "guitar")), ("adtof".into(), "basic-pitch".into(), "transkun".into(), "basic-pitch".into()));
+        assert_eq!(one(&models_for(&stems, None, false).unwrap(), "piano"), "basic-pitch", "without Transkun installed");
+        let c = |pairs: &[(&str, Choice)]| pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<BTreeMap<_, _>>();
+        let chosen = c(&[("piano", Choice::One("basic-pitch".into())), ("guitar", Choice::One("transkun".into())), ("drums", Choice::One("basic-pitch".into()))]);
         let m = models_for(&stems, Some(&chosen), true).unwrap();
-        assert_eq!((m["drums"].as_str(), m["piano"].as_str(), m["guitar"].as_str()), ("adtof", "basic-pitch", "transkun"), "drums always ADTOF");
+        assert_eq!((one(&m, "drums"), one(&m, "piano"), one(&m, "guitar")), ("adtof".into(), "basic-pitch".into(), "transkun".into()), "drums always ADTOF");
         assert!(models_for(&stems, Some(&chosen), false).unwrap_err().contains("not installed"));
-        let bad = BTreeMap::from([("bass".to_string(), "mt3".to_string())]);
+        let bad = c(&[("bass", Choice::One("mt3".into()))]);
         assert!(models_for(&stems, Some(&bad), true).is_err());
+    }
+
+    #[test]
+    fn a_stem_can_have_several_transcribers_to_compare() {
+        let stems: Vec<String> = ["kick", "hihat", "piano", "strings", "residual"].iter().map(|s| s.to_string()).collect();
+        let m = models_for(&stems, None, true).unwrap();
+        assert_eq!((one(&m, "kick"), one(&m, "hihat"), one(&m, "strings"), one(&m, "residual")), ("onset".into(), "onset".into(), "basic-pitch".into(), "basic-pitch".into()));
+        let chosen: BTreeMap<String, Choice> = serde_json::from_value(json!({
+            "kick": ["onset", "adtof"], "piano": ["transkun", "basic-pitch", "transkun"], "hihat": [], "strings": "basic-pitch"
+        }))
+        .unwrap();
+        let m = models_for(&stems, Some(&chosen), true).unwrap();
+        assert_eq!(one(&m, "kick"), "onset+adtof");
+        assert_eq!(one(&m, "piano"), "transkun+basic-pitch", "duplicates dropped, order kept (the first is picked first)");
+        assert_eq!(one(&m, "hihat"), "onset", "an empty list is the default");
+        assert_eq!(one(&m, "strings"), "basic-pitch", "a single name still works (E7b/c input)");
+        let bad: BTreeMap<String, Choice> = serde_json::from_value(json!({"kick": ["basic-pitch"]})).unwrap();
+        assert!(models_for(&stems, Some(&bad), true).unwrap_err().contains("unknown transcriber"), "a kit piece has no pitch");
+        let bad: BTreeMap<String, Choice> = serde_json::from_value(json!({"strings": ["onset"]})).unwrap();
+        assert!(models_for(&stems, Some(&bad), true).is_err());
+        assert_eq!(result_file("kick", "onset"), "kick.onset.json");
+    }
+
+    #[test]
+    fn adtof_on_a_kit_piece_keeps_that_piece_on_its_own_key() {
+        let notes = StemNotes { stem: "ride".into(), model: "adtof".into(), drums: true, notes: vec![n(49, 0.5, 0.6, 90), n(42, 0.7, 0.8, 50), n(35, 1.0, 1.1, 40), n(49, 1.5, 1.6, 100)] };
+        let ride = for_kind(notes.clone(), "ride");
+        assert_eq!(ride.notes.iter().map(|x| (x.pitch, x.start)).collect::<Vec<_>>(), [(51, 0.5), (51, 1.5)], "the cymbal class only, as Ride 1");
+        let kick = for_kind(StemNotes { stem: "kick".into(), ..notes.clone() }, "kick");
+        assert_eq!(kick.notes.iter().map(|x| x.pitch).collect::<Vec<_>>(), [36], "ADTOF's 35 becomes Bass Drum 1");
+        assert_eq!(for_kind(notes.clone(), "drums").notes.len(), 4, "a whole kit keeps every class");
+        let onset = StemNotes { stem: "kick".into(), model: "onset".into(), drums: true, notes: vec![n(36, 0.5, 0.6, 90)] };
+        assert_eq!(for_kind(onset, "kick").notes.len(), 1);
+    }
+
+    #[test]
+    fn onset_detection_puts_hits_on_the_pieces_gm_key() {
+        let sr = 48_000;
+        let mut frames = vec![[0.0f32; 2]; sr * 2];
+        for (t, amp) in [(0.25, 0.8f32), (0.75, 0.4), (1.25, 0.8)] {
+            let s = (t * sr as f64) as usize;
+            for i in 0..4800 {
+                let v = amp * (-(i as f32) / 1200.0).exp() * (2.0 * std::f32::consts::PI * 180.0 * i as f32 / sr as f32).sin();
+                frames[s + i] = [v, v];
+            }
+        }
+        let notes = onset_notes("snare", &Audio { sr: sr as u32, frames });
+        assert_eq!((notes.model.as_str(), notes.drums), ("onset", true));
+        assert_eq!(notes.notes.iter().map(|x| x.pitch).collect::<Vec<_>>(), [38, 38, 38]);
+        assert!(notes.notes.iter().zip([0.25, 0.75, 1.25]).all(|(x, t)| (x.start - t).abs() < 0.005), "{:?}", notes.notes);
+        assert_eq!(notes.notes[0].velocity, 127);
+        assert!(notes.notes[1].velocity < 110);
+    }
+
+    #[test]
+    fn kit_pieces_share_one_drum_track() {
+        let hit = |p: u8, at: f64, v: u8| Note { pitch: p, start: at, length: DRUM_BEATS, velocity: v };
+        let drum = |notes| MidiPart { program: 0, drums: true, soundfont: None, notes };
+        let parts = vec![
+            ("kick".to_string(), 1, drum(vec![hit(36, 0.0, 100), hit(36, 2.0, 100)])),
+            ("snare".to_string(), 2, drum(vec![hit(38, 1.0, 90)])),
+            ("bass".to_string(), 3, MidiPart { program: 33, drums: false, soundfont: None, notes: vec![Note { pitch: 40, start: 0.0, length: 1.0, velocity: 100 }] }),
+            ("hihat".to_string(), 4, drum(vec![hit(42, 0.5, 60)])),
+        ];
+        let m = build_mix("x".into(), "t", T120, parts);
+        let names: Vec<_> = m.tracks.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["鼓 MIDI", "貝斯 MIDI", "大鼓（原音）", "小鼓（原音）", "貝斯（原音）", "腳踏鈸（原音）"]);
+        let kit = m.tracks[0].midi.as_ref().unwrap();
+        assert!(kit.drums);
+        assert_eq!(kit.notes.iter().map(|x| (x.pitch, x.start)).collect::<Vec<_>>(), [(36, 0.0), (42, 0.5), (38, 1.0), (36, 2.0)]);
+        mix::validate(&m).unwrap();
+        // one kit piece alone keeps its own name
+        let m = build_mix("x".into(), "t", T120, vec![("kick".to_string(), 1, drum(vec![hit(36, 0.0, 100)]))]);
+        assert_eq!(m.tracks[0].name, "大鼓 MIDI");
     }
 
     #[test]
@@ -694,21 +916,25 @@ mod tests {
             &script,
             r#"
 import argparse, json, os, sys
-ap = argparse.ArgumentParser(); ap.add_argument("--stem", action="append"); ap.add_argument("--model", action="append"); ap.add_argument("--out"); ap.add_argument("--models"); ap.add_argument("--device")
+ap = argparse.ArgumentParser(); ap.add_argument("--job", action="append"); ap.add_argument("--out"); ap.add_argument("--models"); ap.add_argument("--device")
 a = ap.parse_args()
 assert os.environ["PYTHONPATH"].split(os.pathsep)[0].endswith("site")
 assert a.models.endswith("models")
-stems = dict(s.split("=", 1) for s in a.stem)
+jobs = [json.loads(j) for j in a.job]
+stems = {j["stem"]: j for j in jobs}
 assert "vocals" not in stems, "the silent stem is skipped"
-assert dict(m.split("=", 1) for m in a.model) == {s: "adtof" if s == "drums" else "basic-pitch" for s in stems}
+assert {j["stem"]: j["model"] for j in jobs} == {s: "adtof" if s == "drums" else "basic-pitch" for s in stems}
+assert all(j["key"] == j["stem"] + "." + j["model"] and os.path.isfile(j["path"]) for j in jobs)
+if "bass" in stems:
+    assert (stems["bass"]["min_freq"], stems["bass"]["max_freq"]) == (38.0, 400.0)
 if "other" in stems:
     print(json.dumps({"event": "error", "code": "oom", "message": "CUDA out of memory"})); sys.exit(1)
 files, models = {}, {}
-for s in stems:
-    drums = s == "drums"
+for j in jobs:
+    s = j["stem"]; drums = s == "drums"
     notes = [{"pitch": 36 if drums else 40 + i, "start": 0.5 * i, "end": 0.5 * i + 0.4, "velocity": 90} for i in range(8)]
-    json.dump({"stem": s, "model": "fake", "drums": drums, "notes": notes}, open(os.path.join(a.out, s + ".json"), "w"))
-    files[s] = s + ".json"; models[s] = "fake"
+    json.dump({"stem": s, "model": j["model"], "drums": drums, "notes": notes}, open(os.path.join(a.out, j["key"] + ".json"), "w"))
+    files[j["key"]] = j["key"] + ".json"; models[j["key"]] = j["model"]
 print(json.dumps({"event": "phase", "name": "transcribing", "pct": 0.5}), flush=True)
 print(json.dumps({"event": "result", "files": files, "models": models, "device": "cpu", "elapsed_s": 0.1}))
 "#,
@@ -756,7 +982,10 @@ print(json.dumps({"event": "result", "files": files, "models": models, "device":
         assert_eq!(s.report["parts"][1]["notes"], 8);
         assert_eq!(s.report["parts"][1]["level_db"], -17.0, "a 0.2 amplitude sine: RMS -17 dBFS");
         assert_eq!(s.report["skipped"][0]["stem"], "vocals");
-        assert!(take_dir.join("midi").join("bass.json").is_file() && take_dir.join("midi").join("transcription.json").is_file());
+        assert!(take_dir.join("midi").join("bass.basic-pitch.json").is_file() && take_dir.join("midi").join("transcription.json").is_file());
+        assert_eq!(s.report["picks"], json!({"drums": "adtof", "bass": "basic-pitch"}));
+        assert_eq!(s.report["parts"][0]["classes"], json!({"36": 8}));
+        assert!(s.report["parts"][0]["onset"]["onsets"].is_u64(), "drums are measured against the stem's onsets");
 
         // tidy again from the saved notes, without the worker: snapped to whole beats, a new mix
         let take_now = json!({"id": "rain-stems", "title": "Rain（分軌）", "dir": take_dir});
@@ -783,4 +1012,156 @@ print(json.dumps({"event": "result", "files": files, "models": models, "device":
         assert!(tr.start(not_stems).unwrap_err().contains("separate it into stems first"));
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn fine_stems_are_transcribed_and_results_compared() {
+        let Some(py) = python() else { return };
+        let root = std::env::temp_dir().join(format!("nusic-transcribe-fine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let site = root.join("site");
+        std::fs::create_dir_all(&site).unwrap();
+        let take_dir = root.join("output").join("rain-fine");
+        std::fs::create_dir_all(&take_dir).unwrap();
+        let sr = 48_000usize;
+        let beats: Vec<f64> = (0..8).map(|i| 0.5 + i as f64 * 0.5).collect();
+        let hits = |times: &[f64], hz: f32| -> Audio {
+            let mut frames = vec![[0.0f32; 2]; sr * 5];
+            for &t in times {
+                let s0 = (t * sr as f64) as usize;
+                for i in 0..6000 {
+                    let v = 0.7 * (-(i as f32) / 1500.0).exp() * (2.0 * std::f32::consts::PI * hz * i as f32 / sr as f32).sin();
+                    frames[s0 + i][0] += v;
+                    frames[s0 + i][1] += v;
+                }
+            }
+            Audio { sr: sr as u32, frames }
+        };
+        let piano = Audio { sr: sr as u32, frames: (0..sr * 5).map(|k| { let v = 0.3 * (2.0 * std::f32::consts::PI * 261.63 * k as f32 / sr as f32).sin(); [v, v] }).collect() };
+        let snare_times: Vec<f64> = beats.iter().skip(1).step_by(2).copied().collect();
+        let stems = [("kick", hits(&beats, 60.0)), ("snare", hits(&snare_times, 200.0)), ("piano", piano.clone()), ("residual", piano)];
+        for (s, a) in &stems {
+            super::super::post::audio::encode(a, &take_dir.join(format!("{s}.flac")), "flac", &Default::default()).unwrap();
+        }
+        let variants: Vec<Value> = stems.iter().enumerate().map(|(i, (s, _))| json!({"index": i + 1, "file": format!("{s}.flac"), "stem": s})).collect();
+        let take = json!({"id": "rain-fine", "title": "Rain（細分軌）", "dir": take_dir, "variants": variants, "spec": {"bpm": 120}});
+        let script = root.join("fake_transcribe.py");
+        // ADTOF on the kick stem also reports snare bleed (38); Transkun hears C4, basic-pitch F#4
+        std::fs::write(
+            &script,
+            r#"
+import argparse, json, os
+ap = argparse.ArgumentParser(); ap.add_argument("--job", action="append"); ap.add_argument("--out"); ap.add_argument("--models"); ap.add_argument("--device")
+a = ap.parse_args()
+jobs = [json.loads(j) for j in a.job]
+assert sorted((j["stem"], j["model"]) for j in jobs) == [("kick", "adtof"), ("piano", "basic-pitch"), ("piano", "transkun")], jobs
+files = {}
+for j in jobs:
+    if j["model"] == "adtof":
+        notes = [{"pitch": 35, "start": 0.5 + 0.5 * i + 0.01, "end": 0.6 + 0.5 * i, "velocity": 100} for i in range(6)]
+        notes += [{"pitch": 38, "start": 1.0 + i, "end": 1.1 + i, "velocity": 40} for i in range(4)]
+    else:
+        p = 60 if j["model"] == "transkun" else 66
+        notes = [{"pitch": p, "start": 0.0, "end": 5.0, "velocity": 90}]
+    json.dump({"stem": j["stem"], "model": j["model"], "drums": j["model"] == "adtof", "notes": notes}, open(os.path.join(a.out, j["key"] + ".json"), "w"))
+    files[j["key"]] = j["key"] + ".json"
+print(json.dumps({"event": "result", "files": files, "device": "cpu", "elapsed_s": 0.1}))
+"#,
+        )
+        .unwrap();
+        let job = |stems: Option<Vec<&str>>, models: Value, script: PathBuf| Job {
+            python: vec![py.clone()],
+            script,
+            site: site.clone(),
+            ws: root.clone(),
+            take: take.clone(),
+            source: Arc::new(Audio { sr: 48_000, frames: vec![[0.0, 0.0]; 48_000 * 5] }),
+            input: TranscribeInput { id: "rain-fine".into(), stems: stems.map(|v| v.iter().map(|s| s.to_string()).collect()), device: None, tidy: None, models: serde_json::from_value(models).unwrap() },
+        };
+        let tr = Transcriber::default();
+        let wait = || {
+            for _ in 0..400 {
+                let s = tr.status(&site);
+                if s.state != State::Running {
+                    return s;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("transcription did not finish");
+        };
+
+        // kit pieces by onset detection: no add-on, no worker
+        tr.start(job(Some(vec!["kick", "snare"]), Value::Null, root.join("missing.py"))).unwrap();
+        let s = wait();
+        assert_eq!(s.state, State::Done, "{s:?}");
+        let m = mix::load(&root, s.mix_id.as_deref().unwrap()).unwrap();
+        assert_eq!(m.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["鼓 MIDI", "大鼓（原音）", "小鼓（原音）"]);
+        let kit = m.tracks[0].midi.as_ref().unwrap();
+        assert_eq!(kit.notes.iter().filter(|n| n.pitch == 36).count(), 8);
+        assert_eq!(kit.notes.iter().filter(|n| n.pitch == 38).count(), 4);
+        assert_eq!(s.report["parts"][0]["model"], "onset");
+        assert_eq!(s.report["parts"][0]["onset"]["f1"], 1.0);
+        // the add-on is needed as soon as a transcriber runs in Python
+        assert!(tr.start(job(None, Value::Null, script.clone())).unwrap_err().contains("not installed"));
+
+        std::fs::create_dir_all(site.join("nnAudio")).unwrap();
+        std::fs::create_dir_all(site.join("moduleconf")).unwrap();
+        std::fs::create_dir_all(site.join("transkun").join("pretrained")).unwrap();
+        std::fs::write(site.join("transkun").join("pretrained").join("2.0.pt"), b"x").unwrap();
+        // every stem but the residual; two transcribers on the kick and on the piano
+        tr.start(job(None, json!({"kick": ["onset", "adtof"], "piano": ["transkun", "basic-pitch"]}), script.clone())).unwrap();
+        let s = wait();
+        assert_eq!(s.state, State::Done, "{s:?}");
+        let rows: Vec<(String, String, bool)> = s.report["parts"].as_array().unwrap().iter().map(|r| (r["stem"].as_str().unwrap().into(), r["model"].as_str().unwrap().into(), r["picked"].as_bool().unwrap())).collect();
+        let want = [("kick", "onset", true), ("kick", "adtof", false), ("snare", "onset", true), ("piano", "transkun", true), ("piano", "basic-pitch", false)];
+        assert_eq!(rows, want.map(|(a, b, c)| (a.to_string(), b.to_string(), c)));
+        let row = |i: usize| s.report["parts"][i].clone();
+        assert_eq!(row(1)["classes"], json!({"36": 6}), "ADTOF's snare bleed is dropped from the kick, its kicks are Bass Drum 1");
+        assert_eq!((row(1)["onset"]["hits"].as_u64(), row(1)["onset"]["onsets"].as_u64(), row(1)["onset"]["precision"].as_f64()), (Some(6), Some(8), Some(1.0)));
+        assert_eq!(row(1)["onset"]["recall"], 0.75);
+        assert!(row(3)["chroma_r"].as_f64().unwrap() > 0.8 && row(4)["chroma_r"].as_f64().unwrap() < 0.2, "{} {}", row(3)["chroma_r"], row(4)["chroma_r"]);
+        assert_eq!(row(3)["program"], 0);
+        assert!(take_dir.join("midi").join("kick.adtof.json").is_file() && take_dir.join("midi").join("kick.onset.json").is_file());
+
+        // pick the other results and build again, without the models
+        let (mut run, _) = last_run(&take).unwrap();
+        assert_eq!(run.picks, BTreeMap::from([("kick".into(), "onset".into()), ("piano".into(), "transkun".into()), ("snare".into(), "onset".into())]));
+        run.picks = BTreeMap::from([("kick".into(), "adtof".into()), ("piano".into(), "basic-pitch".into())]);
+        let (m, sum) = assemble(&root, &take, &run, &Tidy::default()).unwrap();
+        assert_eq!(sum["picks"], json!({"kick": "adtof", "piano": "basic-pitch", "snare": "onset"}));
+        let kit = m.tracks[0].midi.as_ref().unwrap();
+        assert_eq!(kit.notes.iter().filter(|n| n.pitch == 36).count(), 6, "ADTOF's kick hits");
+        assert_eq!(m.tracks[1].midi.as_ref().unwrap().notes[0].pitch, 66, "basic-pitch's piano");
+        assert_eq!(last_run(&take).unwrap().0.picks["piano"], "basic-pitch", "the picks are kept");
+
+        // a transcription.json from before E7d (one result per stem, no picks) still loads
+        let old_dir = root.join("output").join("old-stems");
+        std::fs::create_dir_all(old_dir.join("midi")).unwrap();
+        std::fs::copy(take_dir.join("piano.flac"), old_dir.join("bass.flac")).unwrap();
+        std::fs::write(old_dir.join("midi").join("bass.json"), r#"{"stem": "bass", "model": "basic-pitch", "drums": false, "notes": [{"pitch": 48, "start": 0.0, "end": 1.0, "velocity": 80}]}"#).unwrap();
+        let old = json!({"run": {"tempo": {"bpm": 120.0, "beats_per_bar": 4, "offset": 0.0}, "levels": {"bass": -12.0}, "skipped": [], "elapsed_s": 3.0,
+            "files": [["bass", 2, old_dir.join("bass.flac"), "bass.json"]]},
+            "summary": {"tempo": {"bpm": 120.0, "beats_per_bar": 4, "offset": 0.0}, "parts": [{"stem": "bass", "model": "basic-pitch", "notes": 1}], "skipped": [], "gate_db": -45.0}});
+        std::fs::write(old_dir.join("midi").join("transcription.json"), old.to_string()).unwrap();
+        let old_take = json!({"id": "old-stems", "title": "Old", "dir": old_dir});
+        let (run, summary) = last_run(&old_take).unwrap();
+        assert!(run.picks.is_empty() && summary["parts"][0].get("picked").is_none());
+        let (m, sum) = assemble(&root, &old_take, &run, &Tidy::default()).unwrap();
+        assert_eq!((m.tracks[0].name.as_str(), m.tracks[0].midi.as_ref().unwrap().program), ("貝斯 MIDI", 33));
+        assert_eq!((sum["parts"][0]["picked"].as_bool(), sum["picks"]["bass"].as_str()), (Some(true), Some("basic-pitch")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_worker_rejects_a_bad_job_before_loading_anything() {
+        let Some(py) = python() else { return };
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources").join("transcribe_worker.py");
+        let run = |job: &str| {
+            let out = std::process::Command::new(&py).arg(&script).args(["--job", job, "--out", "x", "--models", "y"]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        assert!(run(r#"{"key": "kick.onset", "stem": "kick", "model": "onset", "path": "k.flac"}"#).contains("bad_job"), "onset runs in Rust");
+        assert!(run(r#"{"key": "../x", "stem": "kick", "model": "adtof", "path": "k.flac"}"#).contains("bad_job"));
+        assert!(run(r#"{"stem": "kick", "model": "adtof", "path": "k.flac"}"#).contains("bad_job"));
+    }
+
 }
