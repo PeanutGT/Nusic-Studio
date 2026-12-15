@@ -6,6 +6,7 @@ import { eqSummary, isActive } from "./eq";
 import Versions from "./Versions";
 import { t } from "./i18n";
 import EffectsEditor, { fxActive, fxSummary } from "./Effects";
+import ChordTrack from "./Chords";
 
 import Perform from "./Perform";
 import PianoRoll, { pickMidi, saveMidi, useSoundFonts } from "./PianoRoll";
@@ -26,6 +27,7 @@ import {
   type MidiPart,
   type MixTempo,
   type Musical,
+  type KeyInfo,
   type PerformSettled,
   type Recorded,
   type TonePreset,
@@ -248,6 +250,17 @@ export default function Mixer({
   const [note, setNote] = useState("");
   const [performRev, setPerformRev] = useState(0);
   const rulerDrag = useRef<{ x0: number; s0: number; moved: boolean } | null>(null);
+  // ---- key and chord track (H2) ----
+  const [keyInfo, setKeyInfo] = useState<KeyInfo | null>(null);
+  const mixKey = mix?.key ?? null;
+  useEffect(() => {
+    let live = true;
+    if (!mixKey) setKeyInfo(null);
+    else invoke<KeyInfo>("chord_key_info", { key: mixKey }).then((k) => live && setKeyInfo(k), () => live && setKeyInfo(null));
+    return () => {
+      live = false;
+    };
+  }, [mixKey]);
   const tempo = mix?.tempo ?? null;
   const beatLen = tempo ? 60 / tempo.bpm : 0;
   const loopRange = loopDraft ?? mix?.loop ?? null;
@@ -515,6 +528,7 @@ export default function Mixer({
       const r = await pickMidi();
       if (!r || !mix) return;
       let skipped = 0;
+      let chordsIn = 0;
       change((m) => {
         const parts = [...r.parts];
         const tr = m.tracks[ti];
@@ -528,9 +542,14 @@ export default function Mixer({
           else m.tracks.push(newMidiTrack(m.tracks.length + 1, part, name));
         }
         if (!m.tempo && r.bpm) m.tempo = { bpm: Math.round(r.bpm * 100) / 100, beats_per_bar: 4, offset: 0 };
+        // chord markers (H2) fill an empty chord track
+        if (r.chords.length && !m.chords?.length) {
+          m.chords = r.chords;
+          chordsIn = r.chords.length;
+        }
         return m;
       });
-      setNote([t.midi.imported(r.parts.length, r.bpm), skipped ? t.midi.tooMany(skipped) : ""].filter(Boolean).join("；"));
+      setNote([t.midi.imported(r.parts.length, r.bpm), skipped ? t.midi.tooMany(skipped) : "", chordsIn ? t.midi.chordsImported(chordsIn) : ""].filter(Boolean).join("；"));
     } catch (e) {
       setErr(errorText(e));
     }
@@ -539,7 +558,7 @@ export default function Mixer({
     const tr = mix?.tracks[ti];
     if (!tr?.midi) return;
     try {
-      if (await saveMidi(tr.midi, mix!.tempo ?? DEFAULT_TEMPO, tr.name)) setNote(t.midi.exported);
+      if (await saveMidi(tr.midi, mix!.tempo ?? DEFAULT_TEMPO, tr.name, mix!.chords ?? [])) setNote(t.midi.exported);
     } catch (e) {
       setErr(errorText(e));
     }
@@ -1039,6 +1058,19 @@ export default function Mixer({
                   <span className="playhead" style={{ left: pos * pps }} />
                 </div>
               </div>
+              <ChordTrack
+                mix={mix}
+                tempo={mix.tempo ?? DEFAULT_TEMPO}
+                pps={pps}
+                pos={pos}
+                info={keyInfo}
+                laneStyle={gridStyle}
+                onChange={(fn) => change((m) => fn({ ...m, tempo: m.tempo ?? DEFAULT_TEMPO }))}
+                onAddTrack={(part, name) => {
+                  change((m) => ({ ...m, tempo: m.tempo ?? DEFAULT_TEMPO, tracks: [...m.tracks, newMidiTrack(m.tracks.length + 1, part, name)] }));
+                  setSelTrack(mix.tracks.length);
+                }}
+              />
               {mix.tracks.map((tr, ti) => (
                 <div key={ti} className={`track${selTrack === ti ? " sel" : ""}${tr.mute || (mix.tracks.some((x) => x.solo) && !tr.solo) ? " off" : ""}`}>
                   <div className="track-head" onClick={() => setSelTrack(ti)}>
@@ -1296,6 +1328,8 @@ export default function Mixer({
                       tempo={mix.tempo ?? DEFAULT_TEMPO}
                       pos={pos}
                       bank={bank}
+                      songKey={mix.key ?? null}
+                      scale={keyInfo?.scale ?? null}
                       onCommit={(p) => track(selTrack, (x) => void (x.midi = p))}
                       onImport={() => importMidi(selTrack)}
                       onExport={() => exportMidi(selTrack)}

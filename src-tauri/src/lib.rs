@@ -831,11 +831,11 @@ async fn midi_import(path: String) -> Result<studio::midi::Imported, EngineError
     studio::midi::import(&bytes).map_err(|e| EngineError::new("midi", e, ""))
 }
 
-/// Write one MIDI part as a `.mid` file at the mix tempo.
+/// Write one MIDI part as a `.mid` file at the mix tempo, with the mix's chord track as markers.
 #[tauri::command]
-async fn midi_export(part: studio::midi::MidiPart, tempo: Option<studio::mix::Tempo>, path: String) -> Result<(), EngineError> {
+async fn midi_export(part: studio::midi::MidiPart, tempo: Option<studio::mix::Tempo>, chords: Option<Vec<studio::chords::ChordMark>>, path: String) -> Result<(), EngineError> {
     let tempo = tempo.unwrap_or(studio::mix::Tempo { bpm: 120.0, beats_per_bar: 4, offset: 0.0 });
-    let bytes = studio::midi::export(&part, &tempo).map_err(|e| EngineError::new("midi", e, ""))?;
+    let bytes = studio::midi::export(&part, &tempo, &chords.unwrap_or_default()).map_err(|e| EngineError::new("midi", e, ""))?;
     std::fs::write(&path, bytes).map_err(|e| err(format!("cannot write {path}: {e}")))
 }
 
@@ -844,8 +844,89 @@ async fn midi_export(part: studio::midi::MidiPart, tempo: Option<studio::mix::Te
 async fn midi_export_mix(mix: studio::mix::Mix, path: String) -> Result<(), EngineError> {
     let tempo = studio::mix::tempo_or_default(&mix);
     let parts: Vec<(String, studio::midi::MidiPart)> = mix.tracks.iter().filter_map(|t| Some((t.name.clone(), t.midi.clone()?))).collect();
-    let bytes = studio::midi::export_tracks(&parts, &tempo).map_err(|e| EngineError::new("midi", e, ""))?;
+    let bytes = studio::midi::export_tracks(&parts, &tempo, &mix.chords).map_err(|e| EngineError::new("midi", e, ""))?;
     std::fs::write(&path, bytes).map_err(|e| err(format!("cannot write {path}: {e}")))
+}
+
+// ---- chord track and scale assist (H2) -------------------------------------------------------
+
+fn cherr(e: String) -> EngineError {
+    EngineError::new("chords", e, "")
+}
+
+/// Check a chord name; returns its canonical spelling (flats when `flats`), or "N.C.".
+#[tauri::command]
+fn chord_check(name: String, flats: Option<bool>) -> Result<String, EngineError> {
+    Ok(studio::chords::parse(&name).map_err(cherr)?.map_or(studio::chords::NO_CHORD.to_string(), |c| c.name(flats.unwrap_or(false))))
+}
+
+/// A key's scale, diatonic chords and preset progressions ("C Major", "A minor").
+#[tauri::command]
+fn chord_key_info(key: String) -> Result<studio::chords::KeyInfo, EngineError> {
+    Ok(studio::chords::key_info(&studio::chords::Key::parse(&key).map_err(cherr)?))
+}
+
+/// One accompaniment pattern for the chord track, as a MIDI part (the page adds it as a track).
+#[tauri::command]
+fn chord_accompany(chords: Vec<studio::chords::ChordMark>, beats_per_bar: u32, pattern: studio::chords::Pattern) -> Result<studio::midi::MidiPart, EngineError> {
+    studio::chords::accompany(&chords, beats_per_bar, pattern).map_err(cherr)
+}
+
+/// Suggest a chord per bar: pitch-class energy of each bar (the audible audio tracks' chroma and
+/// the audible MIDI tracks' notes, E7 transcriptions included) matched against the diatonic
+/// triads of the mix's key, or of the key detected from the same energy when the mix has none.
+#[tauri::command]
+async fn chord_suggest(state: State<'_, AppState>, mix: studio::mix::Mix) -> Result<studio::chords::Suggestion, EngineError> {
+    use studio::chords;
+    let deps = MixDeps::of(&state)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let tempo = studio::mix::tempo_or_default(&mix);
+        let on = studio::mix::audible(&mix);
+        // audio: the audible clip tracks only (MIDI is read from its notes, no SoundFont needed)
+        let mut audio_mix = mix.clone();
+        audio_mix.chords.clear();
+        for (t, on) in audio_mix.tracks.iter_mut().zip(&on) {
+            if t.midi.is_some() || !on {
+                t.midi = None;
+                t.clips.clear();
+            }
+        }
+        let audio = if audio_mix.tracks.iter().any(|t| !t.clips.is_empty()) {
+            let srcs = studio::mix::load_sources(&audio_mix, &deps.cache, |take, variant| {
+                let t = deps.lib.get(take)?;
+                Some((variant_path(&t, variant).ok()?, PathBuf::from(t["dir"].as_str()?)))
+            })?;
+            studio::mix::render_sum(&audio_mix, &srcs).ok()
+        } else {
+            None
+        };
+        let parts: Vec<&studio::midi::MidiPart> = mix.tracks.iter().zip(&on).filter(|(_, on)| **on).filter_map(|(t, _)| t.midi.as_ref()).collect();
+        let note_end = parts.iter().map(|p| p.end_beat()).fold(0.0, f64::max);
+        let secs = audio.as_ref().map_or(0.0, |a| a.seconds()).max(studio::midi::beat_secs(note_end, &tempo));
+        let bars = chords::bar_count(secs, &tempo);
+        let from_audio = audio.as_ref().map(|a| {
+            let (frames, hop) = studio::post::musical::chroma_frames(a);
+            chords::bar_chroma_audio(&frames, hop, &tempo, bars)
+        });
+        let from_notes = chords::bar_chroma_notes(&parts, tempo.beats_per_bar, bars);
+        let per_bar = chords::combine(from_audio.as_deref().unwrap_or(&[]), &from_notes);
+        let (key, key_r) = match mix.key.as_deref() {
+            Some(k) => (chords::Key::parse(k)?, None),
+            None => {
+                let g = studio::post::musical::key_guesses(&chords::total(&per_bar));
+                let best = g.first().ok_or("the mix has no pitched sound to suggest chords from")?;
+                (chords::Key::parse(&best.key)?, Some(best.r))
+            }
+        };
+        let (suggested, bars_with_sound, mean_r) = chords::suggest(&per_bar, &key, tempo.beats_per_bar);
+        if suggested.is_empty() {
+            return Err("the mix has no pitched sound to suggest chords from".to_string());
+        }
+        Ok(chords::Suggestion { key: key.name(), key_r, chords: suggested, bars: bars_with_sound, mean_r })
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(cherr)
 }
 
 #[tauri::command]
@@ -1050,6 +1131,10 @@ pub fn run() {
             midi_import,
             midi_export,
             midi_export_mix,
+            chord_check,
+            chord_key_info,
+            chord_accompany,
+            chord_suggest,
             mix_versions,
             mix_save_version,
             mix_version,

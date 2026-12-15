@@ -380,7 +380,7 @@ pub fn build_mix(name: String, take_id: &str, tempo: Tempo, parts: Vec<(String, 
             ..Default::default()
         });
     }
-    Mix { id: String::new(), name, tracks, master: None, tempo: Some(tempo), loop_range: None, pending: vec![] }
+    Mix { id: String::new(), name, tracks, master: None, tempo: Some(tempo), loop_range: None, pending: vec![], key: None, chords: vec![] }
 }
 
 #[derive(Debug, Clone, Deserialize)]

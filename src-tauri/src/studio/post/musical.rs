@@ -212,6 +212,11 @@ pub fn chroma_frames(a: &Audio) -> (Vec<[f64; 12]>, f64) {
     (frames, hop as f64 / sr as f64)
 }
 
+/// The two best keys for a pitch-class energy vector (C = 0).
+pub fn key_guesses(c: &[f64; 12]) -> Vec<KeyGuess> {
+    keys(c)
+}
+
 fn keys(c: &[f64; 12]) -> Vec<KeyGuess> {
     if c.iter().all(|v| *v <= 0.0) {
         return vec![];

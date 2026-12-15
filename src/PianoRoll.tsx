@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { GM_PROGRAMS, isBlack, keyName } from "./gm";
 import { t } from "./i18n";
-import type { MidiNote, MidiPart, MixTempo, SoundFontStatus } from "./types";
+import type { ChordMark, MidiNote, MidiPart, MixTempo, SoundFontStatus } from "./types";
 
 const LOW = 24; // C1
 const HIGH = 108; // C8
@@ -54,6 +54,8 @@ export default function PianoRoll({
   onCommit,
   onImport,
   onExport,
+  songKey = null,
+  scale = null,
 }: {
   part: MidiPart;
   tempo: MixTempo;
@@ -63,6 +65,9 @@ export default function PianoRoll({
   onCommit: (p: MidiPart) => void;
   onImport: () => void;
   onExport: () => void;
+  /** The mix key (H2) and its scale's pitch classes, for marking and keeping to in-key notes. */
+  songKey?: string | null;
+  scale?: number[] | null;
 }) {
   const [notes, setNotes] = useState<MidiNote[]>(part.notes);
   useEffect(() => setNotes(part.notes), [part.notes]);
@@ -70,6 +75,18 @@ export default function PianoRoll({
   const [grid, setGrid] = useState(0.5);
   const [ppb, setPpb] = useState(40);
   const [vel, setVel] = useState(100);
+  const [showKey, setShowKey] = useState(true);
+  const [keyOnly, setKeyOnly] = useState(false);
+  const inKey = (p: number) => !!scale && scale.includes(((p % 12) + 12) % 12);
+  /** With "only in-key notes", the nearest in-key key (upward first on a tie). */
+  const fit = (p: number) => {
+    if (!keyOnly || !scale?.length) return p;
+    for (const d of [0, 1, -1, 2, -2]) {
+      const q = p + d;
+      if (q >= LOW && q <= HIGH && inKey(q)) return q;
+    }
+    return p;
+  };
   const drag = useRef<Drag | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLDivElement>(null);
@@ -107,7 +124,7 @@ export default function PianoRoll({
       return;
     }
     const p = at(e);
-    const n: MidiNote = { pitch: p.pitch, start: round(snap(p.beat)), length: round(grid), velocity: vel };
+    const n: MidiNote = { pitch: fit(p.pitch), start: round(snap(p.beat)), length: round(grid), velocity: vel };
     setNotes([...notes, n]);
     setSel(notes.length);
     drag.current = { kind: "new", i: notes.length, x0: e.clientX, y0: e.clientY, orig: n, moved: true };
@@ -122,7 +139,7 @@ export default function PianoRoll({
     let n: MidiNote;
     if (d.kind === "move") {
       const dp = -Math.round((e.clientY - d.y0) / ROW);
-      n = { ...o, start: round(Math.max(0, Math.round((o.start + db) / grid) * grid)), pitch: Math.max(LOW, Math.min(HIGH, o.pitch + dp)) };
+      n = { ...o, start: round(Math.max(0, Math.round((o.start + db) / grid) * grid)), pitch: fit(Math.max(LOW, Math.min(HIGH, o.pitch + dp))) };
     } else {
       n = { ...o, length: round(Math.max(grid, Math.round((o.length + db) / grid) * grid)) };
     }
@@ -230,6 +247,20 @@ export default function PianoRoll({
           {t.midi.export}
         </button>
         <span className="muted">{t.midi.count(notes.length)}</span>
+        {scale && songKey ? (
+          <>
+            <label className="check" title={t.midi.inKeyHint(songKey)}>
+              <input type="checkbox" checked={showKey} onChange={(e) => setShowKey(e.target.checked)} />
+              {t.midi.inKey}（{songKey}）
+            </label>
+            <label className="check" title={t.midi.inKeyHint(songKey)}>
+              <input type="checkbox" checked={keyOnly} onChange={(e) => setKeyOnly(e.target.checked)} />
+              {t.midi.inKeyOnly}
+            </label>
+          </>
+        ) : (
+          <span className="muted">{t.midi.noKey}</span>
+        )}
       </div>
       {cur && (
         <div className="small-text mono muted">
@@ -239,7 +270,7 @@ export default function PianoRoll({
       <div className="roll-view" ref={scroller}>
         <div className="roll-keys" style={{ height: KEYS.length * ROW }}>
           {KEYS.map((k) => (
-            <div key={k} className={`roll-key${isBlack(k) ? " black" : ""}`} style={{ height: ROW }}>
+            <div key={k} className={`roll-key${isBlack(k) ? " black" : ""}${showKey && inKey(k) ? " inkey" : ""}`} style={{ height: ROW }}>
               {k % 12 === 0 ? keyName(k) : ""}
             </div>
           ))}
@@ -276,6 +307,7 @@ export default function PianoRoll({
           }}
         >
           {KEYS.map((k, r) => (isBlack(k) ? <div key={k} className="roll-row black" style={{ top: r * ROW, height: ROW }} /> : null))}
+          {showKey && scale && KEYS.map((k, r) => (inKey(k) ? <div key={`k${k}`} className="roll-row inkey" style={{ top: r * ROW, height: ROW }} /> : null))}
           {notes.map((n, i) => (
             <div
               key={i}
@@ -302,19 +334,19 @@ export default function PianoRoll({
 }
 
 /** Open a `.mid` file and read its parts. */
-export async function pickMidi(): Promise<{ bpm: number | null; parts: [string, MidiPart][] } | null> {
+export async function pickMidi(): Promise<{ bpm: number | null; parts: [string, MidiPart][]; chords: ChordMark[] } | null> {
   const { open } = await import("@tauri-apps/plugin-dialog");
   const path = await open({ filters: [{ name: "MIDI", extensions: ["mid", "midi"] }] }).catch(() => null);
   if (!path || Array.isArray(path)) return null;
   return invoke("midi_import", { path });
 }
 
-/** Save one part as a `.mid` file. */
-export async function saveMidi(part: MidiPart, tempo: MixTempo, name: string): Promise<boolean> {
+/** Save one part as a `.mid` file, with the chord track as markers (H2). */
+export async function saveMidi(part: MidiPart, tempo: MixTempo, name: string, chords: ChordMark[] = []): Promise<boolean> {
   const { save } = await import("@tauri-apps/plugin-dialog");
   const path = await save({ defaultPath: `${name || "midi"}.mid`, filters: [{ name: "MIDI", extensions: ["mid"] }] }).catch(() => null);
   if (!path) return false;
-  await invoke("midi_export", { part, tempo, path });
+  await invoke("midi_export", { part, tempo, chords, path });
   return true;
 }
 

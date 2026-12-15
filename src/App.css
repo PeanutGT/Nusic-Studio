@@ -1710,3 +1710,65 @@ button.ms.on {
   text-align: left;
   border-bottom: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
 }
+
+/* H2 chord track */
+.chord-row .lane.chord-lane {
+  height: 28px;
+  cursor: copy;
+  border-bottom: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
+}
+.chord-row .track-head {
+  padding: 3px 8px;
+}
+.chord-key {
+  min-width: 0;
+  flex: 1;
+  padding: 1px 2px;
+}
+.chord-chip {
+  position: absolute;
+  top: 3px;
+  height: 22px;
+  padding: 0 5px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: left;
+  font-weight: 600;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg));
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  cursor: pointer;
+}
+.chord-chip.nc {
+  font-weight: 400;
+  color: var(--muted);
+  background: transparent;
+  border-style: dashed;
+}
+.chord-chip.on {
+  outline: 2px solid var(--fg);
+}
+.chord-pop {
+  padding: 8px 10px;
+  border-top: 1px solid color-mix(in srgb, var(--fg) 8%, transparent);
+  background: color-mix(in srgb, var(--accent) 5%, var(--bg));
+  user-select: text;
+}
+.chord-pop h4 {
+  margin: 4px 0;
+}
+.chord-pop .chips {
+  margin: 4px 0;
+}
+.roll-row.inkey {
+  position: absolute;
+  left: 0;
+  right: 0;
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  pointer-events: none;
+}
+.roll-key.inkey {
+  color: var(--fg);
+  box-shadow: inset -3px 0 0 color-mix(in srgb, var(--accent) 60%, transparent);
+}

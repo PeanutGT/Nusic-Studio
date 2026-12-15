@@ -358,6 +358,25 @@ export type Mix = {
   loop?: [number, number] | null;
   /** AI performances of MIDI tracks still in the queue (G1); each becomes a track when done. */
   pending?: PerformPending[];
+  /** Key of the song as key detection spells it ("A minor"), for presets and in-key notes (H2). */
+  key?: string | null;
+  /** Chord track (H2): chord names at beats from the first bar. */
+  chords?: ChordMark[];
+};
+/** A chord name at a beat of the mix grid (H2, Rust `chords::ChordMark`); "N.C." = no chord. */
+export type ChordMark = { beat: number; name: string };
+export type ChordPattern = "block" | "arpeggio" | "bass";
+/** A preset progression rendered in a key: one chord per bar. */
+export type ChordPreset = { id: string; roman: string; chords: string[] };
+/** Rust `chords::KeyInfo`. */
+export type KeyInfo = { key: string; flats: boolean; scale: number[]; triads: string[]; sevenths: string[]; presets: ChordPreset[] };
+/** Rust `chords::Suggestion`. */
+export type ChordSuggestion = {
+  key: string;
+  key_r: number | null;
+  chords: { beat: number; name: string; r: number | null }[];
+  bars: number;
+  mean_r: number | null;
 };
 /** A queued AI performance of a MIDI track (G1, Rust `perform::Pending`). */
 export type PerformPending = { job: string; name: string; strength: number };
