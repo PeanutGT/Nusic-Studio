@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { fmtTime } from "./editText";
 import { t } from "./i18n";
+import { Pro } from "./mode";
 import { errorText, type RecChannels, type RecDevice, type Recorded, type RecStatus } from "./types";
 
 const METER_FLOOR = -60;
@@ -201,6 +202,8 @@ export default function Recorder({
           />
           {t.rec.overdub}
         </label>
+        {/* H1: hidden in beginner mode; the stored value is a device calibration and still applies. */}
+        <Pro>
         <span className="field" title={t.rec.latencyHint}>
           <label htmlFor="rec-lat">{t.rec.latency}</label>
           <input
@@ -218,6 +221,7 @@ export default function Recorder({
           />
           ms
         </span>
+        </Pro>
       </div>
       <div className="muted">
         {recording

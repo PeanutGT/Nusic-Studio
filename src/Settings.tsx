@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import { t } from "./i18n";
+import { ModePicker, Pro, useMode } from "./mode";
 import { UpdateSection, type Update } from "./Update";
 import { KnobInput, fmtVal, layerLabel, layerRank, parseKnob, rangeOf } from "./knobs";
 import { errorText, type ConfigView, type Knob, type KnobTable, type KnobValue, type Overview, type Style } from "./types";
@@ -64,6 +65,7 @@ function CommonSection({ overview, onSaved }: { overview: Overview; onSaved: () 
   const [view, setView] = useState<ConfigView | null>(null);
   const [draft, setDraft] = useState<Record<string, string>>({});
   const [note, setNote] = useState("");
+  const { pro } = useMode();
   const load = useCallback(() => {
     invoke<ConfigView>("get_config").then((v) => {
       setView(v);
@@ -134,7 +136,7 @@ function CommonSection({ overview, onSaved }: { overview: Overview; onSaved: () 
         </button>
         {note && <span className="muted small-text">{note}</span>}
       </div>
-      {view.user_keys.length > 0 && (
+      {view.user_keys.length > 0 && pro && (
         <details>
           <summary>{t.userKeys(view.user_keys.length)}</summary>
           <table className="plain">
@@ -512,13 +514,20 @@ export default function Settings({
 }) {
   return (
     <div className="settings">
+      <section className="card">
+        <h2>{t.uiMode.title}</h2>
+        <ModePicker />
+        <p className="muted small-text">{t.uiMode.note}</p>
+      </section>
       <EngineSection onSaved={onChanged} onOpenSetup={onOpenSetup} />
       <UpdateSection current={version} onFound={onUpdateFound} />
       {overview && (
         <>
           <CommonSection overview={overview} onSaved={onChanged} />
-          <StyleSection overview={overview} onSaved={onChanged} />
-          <KnobSection />
+          <Pro>
+            <StyleSection overview={overview} onSaved={onChanged} />
+            <KnobSection />
+          </Pro>
         </>
       )}
     </div>

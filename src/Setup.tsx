@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
 import { t } from "./i18n";
+import { ModePicker } from "./mode";
 import { errorText, type EngineError } from "./types";
 
 type Gpu = { name: string; total_gb: number; used_gb: number };
@@ -120,6 +121,12 @@ export default function Setup({ onDone, onSkip }: { onDone: () => void; onSkip: 
         ) : (
           <p className="error">{t.setup.gpuNone}</p>
         )}
+      </section>
+
+      <section className="card">
+        <h2>{t.uiMode.title}</h2>
+        <ModePicker />
+        <p className="muted small-text">{t.uiMode.setupNote}</p>
       </section>
 
       <section className="card">

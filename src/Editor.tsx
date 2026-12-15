@@ -6,6 +6,7 @@ import Accomp from "./Accomp";
 import AddTrack from "./AddTrack";
 import AiEdit from "./AiEdit";
 import Issues from "./Issues";
+import { Explain, Pro, useMode } from "./mode";
 import MasterPanel, { useMaster } from "./Master";
 import { fmtTime, opText } from "./editText";
 import { fmtHz, hzAt, levelAt, SPEC_TICKS, specImage, yOf, type SpecImage } from "./Spectrogram";
@@ -243,6 +244,9 @@ export default function Editor({
   const fx = fxOf(ops);
   const vol = volumeOf(ops);
   const [autoEdit, setAutoEdit] = useState(false);
+  // H1: beginner mode hides the spectrogram, beat snapping and automation drawing; the edit list
+  // (and so the render) is the same in both modes.
+  const { pro } = useMode();
   const [music, setMusic] = useState<Musical | null>(null);
   const [musicBusy, setMusicBusy] = useState(false);
   const [grid, setGrid] = useState(true);
@@ -268,7 +272,7 @@ export default function Editor({
   // Spectrogram (E6a) of the preview on screen, one column per device pixel (in steps of 256).
   const specCols = Math.min(2048, Math.max(256, Math.ceil((width * (window.devicePixelRatio || 1)) / 256) * 256));
   const specKey = shown ? `${shown.preview}|${specCols}` : "";
-  const onSpec = display === "spec";
+  const onSpec = pro && display === "spec";
   useEffect(() => {
     localStorage.setItem("editor.display", display);
     if (!onSpec || !shown || !width || specKey === specFor) return;
@@ -337,7 +341,7 @@ export default function Editor({
   const beats = !onMasterSide && music ? music.beats : [];
   /** Nearest beat when snapping is on. */
   const snapTo = (s: number) => {
-    if (!snap || !beats.length) return s;
+    if (!snap || !pro || !beats.length) return s;
     return beats.reduce((best, b) => (Math.abs(b - s) < Math.abs(best - s) ? b : best), beats[0]);
   };
 
@@ -517,6 +521,7 @@ export default function Editor({
           {t.editClose}
         </button>
       </div>
+      <Explain text={t.uiMode.explain.editor} />
 
       {take.checks.length > 1 && (
         <div className="chips" role="group" aria-label={t.variant(variant)}>
@@ -552,11 +557,11 @@ export default function Editor({
         onPointerLeave={() => setProbe(null)}
         onDoubleClick={() => setSel(null)}
       />
-      {!onMasterSide && view && (autoEdit || vol) && (
+      {!onMasterSide && view && ((pro && autoEdit) || vol) && (
         <AutomationLane
           points={vol ?? []}
           length={view.duration}
-          editable={autoEdit && ready}
+          editable={pro && autoEdit && ready}
           label={t.automation.lane}
           onCommit={(points) => commit(addOps(ops, [{ op: "volume", points }]))}
         />
@@ -589,13 +594,15 @@ export default function Editor({
           <input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} />
           {t.loopSelection}
         </label>
-        <span className="chips" role="group" aria-label={t.spectrum.view}>
-          {(["wave", "spec"] as const).map((d) => (
-            <button key={d} className={`chip${display === d ? " on" : ""}`} aria-pressed={display === d} onClick={() => setDisplay(d)}>
-              {t.spectrum[d]}
-            </button>
-          ))}
-        </span>
+        <Pro>
+          <span className="chips" role="group" aria-label={t.spectrum.view}>
+            {(["wave", "spec"] as const).map((d) => (
+              <button key={d} className={`chip${display === d ? " on" : ""}`} aria-pressed={display === d} onClick={() => setDisplay(d)}>
+                {t.spectrum[d]}
+              </button>
+            ))}
+          </span>
+        </Pro>
         <span className="muted small-text mono">
           {t.selection} {sel ? `${fmtTime(sel[0])}–${fmtTime(sel[1])}（${(sel[1] - sel[0]).toFixed(1)} ${t.secUnit}）` : t.noSelection}
         </span>
@@ -635,7 +642,7 @@ export default function Editor({
             <span className="muted">{t.musical.none}</span>
           )}
           <span className="muted">{t.musical.spec(take.bpm, take.key)}</span>
-          {!!music?.beats.length && (
+          {!!music?.beats.length && pro && (
             <>
               <label className="check">
                 <input type="checkbox" checked={grid} onChange={(e) => setGrid(e.target.checked)} />
@@ -699,6 +706,7 @@ export default function Editor({
         </span>
       </div>
 
+      <Pro>
       <div className="row tools">
         <span className="field">
           <span>{t.automation.title}</span>
@@ -717,6 +725,7 @@ export default function Editor({
         </span>
       </div>
       {autoEdit && <p className="muted small-text">{t.automation.hint}</p>}
+      </Pro>
 
       <div className="row">
         <button onClick={undo} disabled={!view || hist.at === 0}>
@@ -745,6 +754,7 @@ export default function Editor({
         <summary>
           <h4>{t.versions.title}</h4>
         </summary>
+        <Explain text={t.uiMode.explain.versions} />
         <Versions
           reloadKey={`${take.id}:${variant}`}
           disabled={!ready}
@@ -760,6 +770,7 @@ export default function Editor({
         <summary>
           <h4>{t.ai.title}</h4>
         </summary>
+        <Explain text={t.uiMode.explain.ai} />
         <AiEdit take={take} variant={variant} ops={ops} sel={onMasterSide ? null : sel} disabled={!ready} />
       </details>
 
@@ -767,6 +778,7 @@ export default function Editor({
         <summary>
           <h4>{t.stems.title}</h4>
         </summary>
+        <Explain text={t.uiMode.explain.stems} />
         <Stems take={take} variant={variant} ops={ops} disabled={!ready} onDone={onTakesChanged} />
       </details>
 
@@ -774,6 +786,7 @@ export default function Editor({
         <summary>
           <h4>{t.addTrack.title}</h4>
         </summary>
+        <Explain text={t.uiMode.explain.addTrack} />
         <AddTrack source={{ take, variant, ops }} duration={view?.duration ?? 0} disabled={!ready} />
       </details>
 
@@ -781,6 +794,7 @@ export default function Editor({
         <summary>
           <h4>{t.accomp.title}</h4>
         </summary>
+        <Explain text={t.uiMode.explain.accomp} />
         <Accomp source={{ take, variant, ops }} duration={view?.duration ?? 0} disabled={!ready} />
       </details>
 
@@ -788,9 +802,11 @@ export default function Editor({
         <summary>
           <h4>{t.midiOut.title}</h4>
         </summary>
+        <Explain text={t.uiMode.explain.midiOut} />
         <Transcribe take={take} disabled={!ready} />
       </details>
 
+      <Pro>
       <details className="tone-section">
         <summary>
           <h4>{t.plug.title}</h4>
@@ -799,18 +815,21 @@ export default function Editor({
         <PluginChain key={`plug-${take.id}-${variant}`} value={chainOf(ops)} disabled={!ready} onChange={(c) => commit(withChain(ops, c))} />
         <p className="muted small-text">{t.plug.editHint}</p>
       </details>
+      </Pro>
 
       <details className="tone-section" open={toneOpen} onToggle={(e) => setToneOpen(e.currentTarget.open)}>
         <summary>
           <h4>{t.tone.title}</h4>
           <span className="muted small-text">{eq ? opText({ op: "eq", ...eq }) : t.tone.off}</span>
         </summary>
+        <Explain text={t.uiMode.explain.tone} />
         <ToneEditor value={eq} presets={tones} disabled={!ready} onCommit={(eq) => commit(withEq(ops, eq))}>
           {view && <p className="muted small-text">{t.tone.hf(view.hf_pct, view.source_hf_pct)}</p>}
         </ToneEditor>
         <p className="muted small-text">{t.tone.hint}</p>
       </details>
 
+      <Pro>
       <details className="tone-section" open={fx ? true : undefined}>
         <summary>
           <h4>{t.fx.title}</h4>
@@ -819,6 +838,12 @@ export default function Editor({
         <EffectsEditor value={fx} bpm={music?.bpm ?? take.bpm} disabled={!ready} idPrefix="ed-fx" onCommit={(f) => commit(withFx(ops, f))} />
         <p className="muted small-text">{t.fx.hint}</p>
       </details>
+      </Pro>
+      {!pro && (fx || chainOf(ops).length > 0 || vol) && (
+        <p className="muted small-text">
+          {t.uiMode.hiddenActive([fx && t.uiMode.hiddenParts.fx, chainOf(ops).length > 0 && t.uiMode.hiddenParts.plugins, vol && t.uiMode.hiddenParts.automation].filter(Boolean).join("、"))}
+        </p>
+      )}
 
       <MasterPanel
         presets={presets}

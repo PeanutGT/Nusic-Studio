@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { t } from "./i18n";
+import { Explain, Pro, useMode } from "./mode";
 import { KnobInput, fmtVal, layerLabel, parseKnob, rangeOf } from "./knobs";
 import {
   errorText,
@@ -47,6 +48,7 @@ function SendOut({ plan, onEditCaption }: { plan: Plan; onEditCaption: (() => vo
   ];
   const own = Object.entries(spec.engine_params ?? {});
   const warnings = [...spec.warnings, ...plan.warnings];
+  const { pro } = useMode();
   return (
     <div className="sendout" aria-live="polite">
       <h3>{t.sendoutTitle}</h3>
@@ -64,6 +66,7 @@ function SendOut({ plan, onEditCaption }: { plan: Plan; onEditCaption: (() => vo
           </div>
         );
       })}
+      <Pro>
       <dl className="readouts">
         {readouts
           .filter(([, v]) => v != null && v !== "")
@@ -78,6 +81,7 @@ function SendOut({ plan, onEditCaption }: { plan: Plan; onEditCaption: (() => vo
       {own.length > 0 && (
         <p className="muted small-text">{t.ownParams(own.map(([k, v]) => `${k} = ${fmtVal(v)}`).join("、"))}</p>
       )}
+      </Pro>
       {warnings.length > 0 && (
         <ul className="warnings">
           {warnings.map((w) => (
@@ -85,7 +89,7 @@ function SendOut({ plan, onEditCaption }: { plan: Plan; onEditCaption: (() => vo
           ))}
         </ul>
       )}
-      {onEditCaption && (
+      {onEditCaption && pro && (
         <button className="quiet" onClick={onEditCaption}>
           {t.editCaption}
         </button>
@@ -121,6 +125,8 @@ export default function Create({ overview }: { overview: Overview }) {
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  // H1: in beginner mode the hidden advanced fields are left out of what is sent (built-in defaults).
+  const { pro } = useMode();
   const planSeq = useRef(0);
   const captionBox = useRef<HTMLTextAreaElement>(null);
 
@@ -137,18 +143,18 @@ export default function Create({ overview }: { overview: Overview }) {
     description,
     moods,
     workflow,
-    quality: quality || undefined,
+    quality: (pro && quality) || undefined,
     duration: num(duration),
-    bpm: num(bpm),
-    key: keySig.trim() || undefined,
-    variants: num(variants),
-    seed: num(seed),
-    title: title.trim() || undefined,
-    caption_extra: extra,
+    bpm: pro ? num(bpm) : undefined,
+    key: (pro && keySig.trim()) || undefined,
+    variants: pro ? num(variants) : undefined,
+    seed: pro ? num(seed) : undefined,
+    title: (pro && title.trim()) || undefined,
+    caption_extra: pro ? extra : "",
     caption_override: caption != null && caption.trim() ? caption : undefined,
     instruments: instr ? Object.keys(instr).filter((i) => instr[i] === "use") : undefined,
     avoid_instruments: instr ? Object.keys(instr).filter((i) => instr[i] === "avoid") : [],
-    engine_params: engine,
+    engine_params: pro ? engine : {},
   });
 
   useEffect(() => {
@@ -165,7 +171,7 @@ export default function Create({ overview }: { overview: Overview }) {
     }, 300);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [style, description, moods, instr, workflow, duration, quality, bpm, keySig, variants, seed, title, extra, caption, engine]);
+  }, [style, description, moods, instr, workflow, duration, quality, bpm, keySig, variants, seed, title, extra, caption, engine, pro]);
 
   const enqueue = async () => {
     setError("");
@@ -201,6 +207,7 @@ export default function Create({ overview }: { overview: Overview }) {
     <div className="create">
       <section className="card">
         <h2>{t.createTitle}</h2>
+        <Explain text={t.uiMode.explain.create} />
         <label>
           {t.description}
           <textarea
@@ -304,6 +311,7 @@ export default function Create({ overview }: { overview: Overview }) {
         </div>
         {wf?.description_zh && <p className="muted small-text hint-line">{wf.description_zh}</p>}
 
+        <Pro>
         <details>
           <summary>{t.advancedBasic}</summary>
           <div className="grid3">
@@ -400,6 +408,7 @@ export default function Create({ overview }: { overview: Overview }) {
             </button>
           )}
         </details>
+        </Pro>
       </section>
 
       <section className="card sendout-card">
@@ -438,7 +447,7 @@ export default function Create({ overview }: { overview: Overview }) {
         {error && <p className="error">{error}</p>}
         <div className="row actions">
           <button className="primary" onClick={enqueue} disabled={!plan || busy}>
-            {t.enqueue}
+            {pro ? t.enqueue : t.uiMode.buttons.enqueue}
           </button>
           <span className="muted small-text">{note || t.enqueueHint}</span>
         </div>

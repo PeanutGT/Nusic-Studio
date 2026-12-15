@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import { t } from "./i18n";
+import { Explain, Pro, useMode } from "./mode";
 import {
   errorText,
   type AddMeasures,
@@ -55,8 +56,12 @@ export default function AddTrack({
   const [from, setFrom] = useState<"mix" | number>("mix");
   const [instrument, setInstrument] = useState("strings");
   const [caption, setCaption] = useState("");
-  const [method, setMethod] = useState<AddMethod>(DEFAULT_METHOD);
-  const [strength, setStrength] = useState(0.5);
+  const [chosenMethod, setMethod] = useState<AddMethod>(DEFAULT_METHOD);
+  const [chosenStrength, setStrength] = useState(0.5);
+  // H1: beginner mode hides the method and strength; a new job then uses the defaults.
+  const { pro } = useMode();
+  const method = pro ? chosenMethod : DEFAULT_METHOD;
+  const strength = pro ? chosenStrength : 0.5;
   const [estimate, setEstimate] = useState<number | null>(null);
   const [base, setBase] = useState<BaseModelStatus | null>(null);
   const [stems, setStems] = useState<StemsStatus | null>(null);
@@ -144,6 +149,7 @@ export default function AddTrack({
   return (
     <div className="ai-edit addtrack">
       {mix && <h4>{t.addTrack.title}</h4>}
+      {mix && <Explain text={t.uiMode.explain.addTrack} />}
       <p className="small-text warn-text">{t.addTrack.experimental}</p>
       {mix ? (
         <label className="field col">
@@ -178,6 +184,7 @@ export default function AddTrack({
         <textarea rows={2} maxLength={1000} value={caption} onChange={(e) => setCaption(e.target.value)} />
         <span className="muted small-text">{t.addTrack.captionHint}</span>
       </label>
+      <Pro>
       <div className="field col">
         <span className="small-text">{t.addTrack.method}</span>
         <div className="chips" role="radiogroup" aria-label={t.addTrack.method}>
@@ -203,11 +210,13 @@ export default function AddTrack({
           {stems && !stems.installed && <span className="error small-text">{t.addTrack.stemsMissing}</span>}
         </div>
       )}
+      </Pro>
+      {!pro && stems && !stems.installed && <p className="error small-text">{t.addTrack.stemsMissing}</p>}
       {baseBlock}
       {estimate != null && duration > 0 && <p className="small-text mono">{t.addTrack.estimate(fmtDur(estimate))}</p>}
       <div className="row tools">
         <button className="primary" disabled={!can} onClick={submit}>
-          {t.addTrack.submit}
+          {pro ? t.addTrack.submit : t.uiMode.buttons.addInstrument(t.addTrack.instruments[instrument].split("（")[0])}
         </button>
         {mix && <span className={`small-text${room <= 0 ? " error" : " muted"}`}>{t.addTrack.room(Math.max(0, room))}</span>}
       </div>

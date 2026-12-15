@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import { BaseModelBlock, CLASSES, fmtDur } from "./AddTrack";
 import { t } from "./i18n";
+import { Explain, Pro, useMode } from "./mode";
 import {
   errorText,
   type AccompMeasures,
@@ -55,8 +56,12 @@ export default function Accomp({
   const [from, setFrom] = useState<"mix" | number>(firstTrack >= 0 ? firstTrack : "mix");
   const [classes, setClasses] = useState<string[]>(["drums", "bass", "keyboard"]);
   const [caption, setCaption] = useState("");
-  const [method, setMethod] = useState<AccompMethod>(DEFAULT_METHOD);
-  const [strength, setStrength] = useState(0.5);
+  const [chosenMethod, setMethod] = useState<AccompMethod>(DEFAULT_METHOD);
+  const [chosenStrength, setStrength] = useState(0.5);
+  // H1: beginner mode hides the method and strength; a new job then uses the defaults.
+  const { pro } = useMode();
+  const method = pro ? chosenMethod : DEFAULT_METHOD;
+  const strength = pro ? chosenStrength : 0.5;
   const [plan, setPlan] = useState<Plan | null>(null);
   const [base, setBase] = useState<BaseModelStatus | null>(null);
   const [stems, setStems] = useState<StemsStatus | null>(null);
@@ -144,6 +149,7 @@ export default function Accomp({
   return (
     <div className="ai-edit addtrack">
       {mix && <h4>{t.accomp.title}</h4>}
+      {mix && <Explain text={t.uiMode.explain.accomp} />}
       <p className="small-text warn-text">{t.accomp.experimental}</p>
       {mix ? (
         <label className="field col">
@@ -182,6 +188,7 @@ export default function Accomp({
         <textarea rows={2} maxLength={1000} value={caption} onChange={(e) => setCaption(e.target.value)} />
         <span className="muted small-text">{t.accomp.captionHint}</span>
       </label>
+      <Pro>
       <div className="field col">
         <span className="small-text">{t.accomp.method}</span>
         <div className="chips" role="radiogroup" aria-label={t.accomp.method}>
@@ -206,12 +213,13 @@ export default function Accomp({
           <span className="muted small-text">{t.accomp.strengthHint}</span>
         </div>
       )}
+      </Pro>
       {stems && !stems.installed && <p className="error small-text">{t.accomp.stemsMissing}</p>}
       {method === "complete" && base && <BaseModelBlock base={base} poll={pollBase} onError={setErr} />}
       {plan && duration > 0 && <p className="small-text mono">{t.accomp.estimate(fmtDur(plan.estimate_s))}</p>}
       <div className="row tools">
         <button className="primary" disabled={!can} onClick={submit}>
-          {t.accomp.submit}
+          {pro ? t.accomp.submit : t.uiMode.buttons.accomp}
         </button>
         {mix && <span className={`small-text${room <= 0 ? " error" : " muted"}`}>{t.addTrack.room(Math.max(0, room))}</span>}
       </div>

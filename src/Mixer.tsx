@@ -5,6 +5,7 @@ import AutomationLane from "./Automation";
 import { eqSummary, isActive } from "./eq";
 import Versions from "./Versions";
 import { t } from "./i18n";
+import { Explain, Pro, useMode } from "./mode";
 import EffectsEditor, { fxActive, fxSummary } from "./Effects";
 import ChordTrack from "./Chords";
 
@@ -202,6 +203,12 @@ function Num({ id, value, min, max, step, onCommit }: { id: string; value: numbe
 }
 
 /** Arrange take variants on 1–8 tracks, balance them and export the mix and per-track stems. */
+/** Track settings that beginner mode hides but still render (H1), as a readable list. */
+const hiddenOn = (tr: MixTrack): string =>
+  [fxActive(tr.fx) && t.uiMode.hiddenParts.fx, tr.plugins?.length && t.uiMode.hiddenParts.plugins, tr.automation?.length && t.uiMode.hiddenParts.automation]
+    .filter(Boolean)
+    .join("、");
+
 export default function Mixer({
   takes,
   presets,
@@ -222,6 +229,8 @@ export default function Mixer({
   const [err, setErr] = useState("");
   const [selTrack, setSelTrack] = useState(0);
   const [selClip, setSelClip] = useState<ClipRef | null>(null);
+  // H1: beginner mode hides track effects, plugins and automation drawing; the mix is unchanged.
+  const { pro } = useMode();
   const [drag, setDrag] = useState<Drag | null>(null);
   const [laneW, setLaneW] = useState(600);
   const [pos, setPos] = useState(0);
@@ -891,6 +900,7 @@ export default function Mixer({
         )}
       </div>
 
+      <Explain text={t.uiMode.explain.mix} />
       {list && list.length === 0 && !mix && <p className="muted">{t.mix.empty}</p>}
       {mix && (
         <details className="tone-section mix-versions">
@@ -996,6 +1006,7 @@ export default function Mixer({
                 <span className="muted">{t.mix.tempo.loopHint}</span>
               )}
             </div>
+            <Explain text={t.uiMode.explain.record} />
             <Recorder
               preview={view && view.mix === mix && !busy ? view.view.preview : null}
               from={pos}
@@ -1033,6 +1044,7 @@ export default function Mixer({
               />
             )}
 
+            <Explain text={t.uiMode.explain.chords} />
             <div className="tracks" ref={lanes}>
               <div className="track ruler-row">
                 <div className="track-head" />
@@ -1120,6 +1132,7 @@ export default function Mixer({
                       >
                         EQ
                       </button>
+                      <Pro>
                       <button
                         className={`ms${fxActive(tr.fx) ? " on" : ""}`}
                         title={fxActive(tr.fx) ? `${t.fx.trackOn}：${fxSummary(tr.fx!)}` : t.fx.title}
@@ -1154,6 +1167,7 @@ export default function Mixer({
                       >
                         A
                       </button>
+                      </Pro>
                     </div>
                     <Slider
                       label={t.mix.volume}
@@ -1230,11 +1244,11 @@ export default function Mixer({
                         </div>
                       );
                     })}
-                    {(autoTrack === ti || !!tr.automation?.length) && (
+                    {((pro && autoTrack === ti) || !!tr.automation?.length) && (
                       <AutomationLane
                         points={tr.automation ?? []}
                         length={laneW / pps}
-                        editable={autoTrack === ti}
+                        editable={pro && autoTrack === ti}
                         label={t.automation.laneOf(tr.name)}
                         onCommit={(points) => track(ti, (x) => void (x.automation = points.length ? points : undefined))}
                       />
@@ -1246,7 +1260,7 @@ export default function Mixer({
             </div>
             <div className="row">
               <button disabled={mix.tracks.length >= MAX_TRACKS} onClick={() => change((m) => ({ ...m, tracks: [...m.tracks, newTrack(m.tracks.length + 1)] }))}>
-                {t.mix.addTrack}
+                {pro ? t.mix.addTrack : t.uiMode.buttons.addAudioTrack}
               </button>
               <button
                 disabled={mix.tracks.length >= MAX_TRACKS}
@@ -1255,12 +1269,12 @@ export default function Mixer({
                   setSelTrack(mix.tracks.length);
                 }}
               >
-                {t.midi.addTrack}
+                {pro ? t.midi.addTrack : t.uiMode.buttons.addMidiTrack}
               </button>
               {note && <span className="muted small-text">{note}</span>}
               <span className="muted small-text">{t.mix.maxTracks(MAX_TRACKS)}</span>
             </div>
-            {autoTrack != null && mix.tracks[autoTrack] && (
+            {pro && autoTrack != null && mix.tracks[autoTrack] && (
               <p className="muted small-text">
                 {t.automation.laneOf(mix.tracks[autoTrack].name)}：{t.automation.hint} {t.automation.trackHint}
               </p>
@@ -1268,6 +1282,7 @@ export default function Mixer({
 
             <div className="mix-clip">
               <h4>{t.mix.clipPanel}</h4>
+              <Explain text={t.uiMode.explain.clip} />
               {!clip || !sc ? (
                 <p className="muted small-text">{t.mix.noClip}</p>
               ) : (
@@ -1364,6 +1379,7 @@ export default function Mixer({
                     />
                   </>
                 )}
+                <Explain text={t.uiMode.explain.track} />
                 <h4>{t.tone.trackTitle(mix.tracks[selTrack].name || t.mix.defaultTrack(selTrack + 1))}</h4>
                 <ToneEditor
                   key={selTrack}
@@ -1373,6 +1389,8 @@ export default function Mixer({
                   onCommit={(eq) => track(selTrack, (x) => void (x.eq = eq))}
                 />
                 <p className="muted small-text">{t.tone.trackHint}</p>
+                {!pro && hiddenOn(mix.tracks[selTrack]) && <p className="muted small-text">{t.uiMode.hiddenActive(hiddenOn(mix.tracks[selTrack]))}</p>}
+                <Pro>
                 <h4>{t.fx.trackTitle(mix.tracks[selTrack].name || t.mix.defaultTrack(selTrack + 1))}</h4>
                 <EffectsEditor
                   key={`fx${selTrack}`}
@@ -1386,6 +1404,7 @@ export default function Mixer({
                 <h4>{t.plug.trackTitle(mix.tracks[selTrack].name || t.mix.defaultTrack(selTrack + 1))}</h4>
                 <PluginChain key={`plug-${mix.id}-${selTrack}`} value={mix.tracks[selTrack].plugins ?? []} onChange={(c) => track(selTrack, (x) => void (x.plugins = c))} />
                 <p className="muted small-text">{t.plug.trackHint}</p>
+                </Pro>
               </div>
             )}
 
@@ -1411,6 +1430,7 @@ export default function Mixer({
 
             <div className="master">
               <h4>{t.mix.masterTitle}</h4>
+              <Explain text={t.uiMode.explain.master} />
               <div className="chips" role="group" aria-label={t.mix.masterTitle}>
                 <button className={`chip${!master ? " on" : ""}`} aria-pressed={!master} onClick={() => change((m) => ({ ...m, master: null }))}>
                   {t.master.off}
@@ -1426,6 +1446,7 @@ export default function Mixer({
                   </button>
                 ))}
               </div>
+              <Pro>
               <details>
                 <summary>{t.master.advanced}</summary>
                 <label className="check">
@@ -1439,18 +1460,20 @@ export default function Mixer({
                 </label>
                 <p className="muted small-text">{t.master.natural}</p>
               </details>
+              </Pro>
               {v?.master?.style === "punch" && <p className="muted small-text">{t.master.dynamics(v.master.compression_db, v.master.limiting_db)}</p>}
             </div>
 
             <div className="master">
               <h4>{t.mix.exportTitle}</h4>
+              <Explain text={t.uiMode.explain.export} />
               <div className="row">
                 <label className="field grow">
                   <span className="muted small-text">{t.mix.exportName}</span>
                   <input value={exportName} placeholder={mix.name} onChange={(e) => setExportName(e.target.value)} />
                 </label>
                 <button className="primary" disabled={exporting || !hasClips(mix)} onClick={doExport}>
-                  {exporting ? t.mix.exporting : t.mix.exportBtn}
+                  {exporting ? t.mix.exporting : pro ? t.mix.exportBtn : t.uiMode.buttons.export}
                 </button>
               </div>
               <label className="check small-text">
