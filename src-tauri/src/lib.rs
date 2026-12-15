@@ -1372,6 +1372,22 @@ async fn mix_render(state: State<'_, AppState>, mix: studio::mix::Mix, click: Op
     .map_err(|e| EngineError::new("mix", e, ""))
 }
 
+/// H4: measure every audible track, band overlaps and the export (master and QC) of the mix, with
+/// suggested edits; `follow` asks for the value of one suggestion's target. Saves nothing.
+#[tauri::command]
+async fn mix_measure(state: State<'_, AppState>, mix: studio::mix::Mix, follow: Option<studio::mixhints::Target>) -> Result<studio::mixhints::MixMeasure, EngineError> {
+    let ws = state.ws();
+    let (studio, deps) = (state.studio.clone(), MixDeps::of(&state)?);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (cfg, _) = studio.config(&ws)?;
+        let srcs = deps.sources(&mix)?;
+        studio::mixhints::measure(&mix, &srcs, &cfg, follow.as_ref())
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(|e| EngineError::new("mix", e, ""))
+}
+
 /// Write the mix (and optionally one stem per audible track) into `<workspace>/mixes/<id>/`.
 #[tauri::command]
 async fn mix_export(state: State<'_, AppState>, mix: studio::mix::Mix, input: studio::mix::ExportInput) -> Result<Value, EngineError> {
@@ -1785,6 +1801,7 @@ pub fn run() {
             mix_save,
             mix_delete,
             mix_render,
+            mix_measure,
             mix_export,
             soundfont_status,
             enqueue_perform,

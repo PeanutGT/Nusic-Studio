@@ -16,6 +16,7 @@ import PianoRoll, { pickMidi, saveMidi, useSoundFonts } from "./PianoRoll";
 import PluginChain from "./Plugins";
 import Recorder from "./Recorder";
 import ToneEditor from "./Tone";
+import MixHints from "./MixHints";
 import {
   errorText,
   type LoudnessPreset,
@@ -31,6 +32,7 @@ import {
   type MixTempo,
   type Musical,
   type KeyInfo,
+  type HintEdit,
   type PerformSettled,
   type Recorded,
   type TonePreset,
@@ -378,6 +380,13 @@ export default function Mixer({
       fn(m.tracks[i]);
       return m;
     }, tag);
+  /** H4: a measured suggestion's edit, as one ordinary (undoable) change. */
+  const applyHint = (e: HintEdit) =>
+    change((m) => {
+      if (e.kind === "eq") m.tracks[e.track].eq = e.eq;
+      else for (const c of e.changes) m.tracks[c.track].gain_db = c.to_db;
+      return m;
+    });
   const undo = () => hist && hist.at > 0 && setHist({ ...hist, at: hist.at - 1, tag: "" });
   const redo = () => hist && hist.at < hist.stack.length - 1 && setHist({ ...hist, at: hist.at + 1, tag: "" });
 
@@ -1435,6 +1444,8 @@ export default function Mixer({
                 onQueued={(p) => change((m) => ({ ...m, pending: [...(m.pending ?? []), p] }))}
               />
             </div>
+
+            {hasClips(mix) && <MixHints mix={mix} tones={tones} onApply={applyHint} />}
 
             <div className="master">
               <h4>{t.mix.masterTitle}</h4>
