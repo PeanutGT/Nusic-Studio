@@ -379,7 +379,41 @@ export type ChordSuggestion = {
   mean_r: number | null;
 };
 /** A queued AI performance of a MIDI track (G1, Rust `perform::Pending`). */
-export type PerformPending = { job: string; name: string; strength: number };
+export type PerformPending = { job: string; name: string; strength: number; add?: AddPending | null };
+/** G2 add-one-instrument method (Rust `addtrack::Method`). */
+export type AddMethod = "lego" | "turbo_filter";
+/** An added instrument on its way into the mix (Rust `addtrack::AddPending`). */
+export type AddPending = { instrument: string; method: AddMethod };
+/** How an added instrument compares with its source (Rust `addtrack::AddMeasures`). */
+export type AddMeasures = {
+  instrument: string;
+  method: AddMethod;
+  bpm: number | null;
+  source_bpm: number | null;
+  bpm_diff: number | null;
+  bpm_ok: boolean | null;
+  seconds: number;
+  source_seconds: number;
+  length_diff_s: number;
+  length_ok: boolean;
+  lag_s: number | null;
+  stem: string | null;
+  leak: number | null;
+  stem_shares: [string, number][];
+};
+/** What `enqueue_add_track` returns; the editor also gets the new mix. */
+export type AddQueued = { pending: PerformPending; estimate_s: number; mix_id?: string; mix_name?: string };
+/** The ACE-Step base model download (Rust `basemodel::Status`). */
+export type BaseModelStatus = {
+  installed: boolean;
+  name: string;
+  total_bytes: number;
+  have_bytes: number;
+  downloading: boolean;
+  error: string | null;
+  folder: string;
+  disk_free_gb: number | null;
+};
 /** How closely a performance follows its MIDI render (Rust `perform::Measures`). */
 export type PerformMeasures = {
   strength: number;
@@ -392,7 +426,13 @@ export type PerformMeasures = {
   source_key: string | null;
 };
 /** What became of a pending performance (Rust `perform::Settled`). */
-export type PerformSettled = PerformPending & { track: MixTrack | null; take: string | null; reason: string | null; measures: PerformMeasures | null };
+export type PerformSettled = PerformPending & {
+  track: MixTrack | null;
+  take: string | null;
+  reason: string | null;
+  measures: PerformMeasures | null;
+  added: AddMeasures | null;
+};
 export type MixSummary = { id: string; name: string; tracks: number; modified: string };
 /** What a clip actually plays: its length and fades after trimming and crossfades. */
 export type MixClipView = { found: boolean; length: number; fade_in: number; fade_out: number; source_duration: number; peaks: [number, number][] };

@@ -3,7 +3,10 @@
     <ace-python> ace_worker.py --serve              persistent: one JSON request per stdin line
     <ace-python> ace_worker.py --request req.json   one-shot (used by `engine.py generate --direct` and tests)
 
-Requests:  {"op":"generate","job":ID, ..., "task"?: {"type":"repaint"|"cover","src_audio",start,end,strength}}  {"op":"unload"}  {"op":"ping"}  {"op":"quit"}
+Requests:  {"op":"generate","job":ID, ..., "task"?: {"type", "src_audio", ...}}  {"op":"unload"}  {"op":"ping"}  {"op":"quit"}
+    task types: repaint {start,end} | cover {strength} (any model);
+                lego {track} | extract {track} | complete {classes} (base model only; "instruction"
+                is the app's copy of ACE-Step's prompt, used when the handler cannot build it)
 Events (stdout, JSON lines, each with "job" when it belongs to one):
     phase {name, pct, detail}   name: loading_models | encoding | diffusing | decoding | writing
     warn {message, code?}       retry {reason, batch_size}
@@ -294,6 +297,8 @@ def make_plan(req: dict, installed: list[str], total_gb: float | None, warnings:
     p = dict(req["params"])
     explicit = set(req.get("explicit_keys") or [])
     dit_model = p["dit_model"]
+    if (req.get("task") or {}).get("type") in BASE_TASKS:
+        check_base_model(dit_model, installed, req["task"]["type"])
     if installed and dit_model not in installed:
         fallback = req.get("tier_dit_model")
         if fallback and fallback in installed:
@@ -316,7 +321,8 @@ def make_plan(req: dict, installed: list[str], total_gb: float | None, warnings:
         p["lm_model"], p["thinking"] = None, False
     if not p.get("lm_model"):
         p["thinking"] = False
-    if (req.get("task") or {}).get("type") in ("repaint", "cover"):
+    kind = (req.get("task") or {}).get("type")
+    if kind in AUDIO_TASKS:
         p["thinking"] = False  # ACE-Step skips the LM for audio tasks: do not load it into VRAM
 
     # VRAM guard (docs/ARCHITECTURE.md 3.2)
@@ -353,6 +359,8 @@ def generation_budget(plan: dict, batch: int, device: str) -> int:
         return TIMEOUT_CPU_S
     duration = float(plan.get("duration") or 0) or 600.0  # audio tasks follow the source: assume a long one
     units = duration * int(plan.get("inference_steps") or 8) * max(1, batch)
+    if "turbo" not in str(plan.get("dit_model") or "turbo"):
+        units *= 2  # base / sft use classifier-free guidance: two passes per step
     return max(TIMEOUT_FLOOR_S, int(TIMEOUT_FIXED_S + TIMEOUT_PER_UNIT_S * units))
 
 
@@ -462,35 +470,101 @@ def generate(req: dict) -> dict:
             "elapsed_s": round(time.time() - t0, 1)}
 
 
-# ACE-Step's task prompts (acestep/constants.py TASK_INSTRUCTIONS); GenerationParams defaults to the
-# text2music one, so audio tasks must set theirs.
+# ACE-Step's task prompts (acestep/constants.py TASK_INSTRUCTIONS at the commit setup pins);
+# GenerationParams defaults to the text2music one, so audio tasks must set theirs.
 TASK_INSTRUCTIONS = {
     "repaint": "Repaint the mask area based on the given conditions:",
     "cover": "Generate audio semantic tokens based on the given conditions:",
+    "extract": "Extract the {TRACK_NAME} track from the audio:",
+    "lego": "Generate the {TRACK_NAME} track based on the audio context:",
+    "complete": "Complete the input track with {TRACK_CLASSES}:",
+    "complete_default": "Complete the input track:",
 }
+# Tasks that condition on a source audio (the LM is skipped for all of them in ACE-Step 1.5).
+AUDIO_TASKS = ("repaint", "cover", "lego", "extract", "complete")
+# Only the base models were trained for these (ACE-Step 1.5 model zoo).
+BASE_TASKS = ("lego", "extract", "complete")
+# ACE-Step TRACK_NAMES.
+TRACK_NAMES = ("woodwinds", "brass", "fx", "synth", "strings", "percussion",
+               "keyboard", "guitar", "bass", "drums", "backing_vocals", "vocals")
+# ACE-Step locks these tasks' length to the source; complete takes the requested duration.
+SOURCE_LENGTH_TASKS = ("repaint", "cover", "lego", "extract")
 
 
-def apply_task(gp: dict, task: dict) -> None:
-    """AI edit (Nusic Studio E5): turn a text2music request into repaint or cover of `src_audio`.
+def is_base_model(name: str) -> bool:
+    """acestep-v15-base / acestep-v15-xl-base (not the base-sft variants)."""
+    n = (name or "").lower()
+    return n.endswith("-base") and "turbo" not in n
 
-    The LM is skipped for these tasks (ACE-Step conditions on the source audio directly) and the
-    duration follows the source, so `thinking` is off and `duration` is left to ACE-Step."""
+
+def check_base_model(dit_model: str, installed: list[str], kind: str) -> None:
+    if not is_base_model(dit_model):
+        raise JobError("needs_base", f"the {kind} task needs the ACE-Step base model, not '{dit_model}'",
+                       "Download the base model in Nusic Studio (加一條樂器 → lego) and try again.")
+    if installed and dit_model not in installed:
+        raise JobError("missing_model", f"checkpoint '{dit_model}' is not installed",
+                       "Download the base model in Nusic Studio (加一條樂器 → lego); turbo cannot run this task.")
+
+
+def task_classes(task: dict) -> list[str]:
+    kind = task["type"]
+    classes = [task["track"]] if task.get("track") else list(task.get("classes") or [])
+    for c in classes:
+        if c not in TRACK_NAMES:
+            raise JobError("bad_request", f"unknown track class {c!r}")
+    if kind in ("lego", "extract") and len(classes) != 1:
+        raise JobError("bad_request", f"{kind} needs one track class")
+    return classes
+
+
+def task_instruction(task: dict, handler=None) -> str:
+    """The prompt ACE-Step itself builds (`generate_instruction`: upper-case track names, complete
+    joins with " | "), from the handler when it can, else from the constants or our copy."""
+    kind = task["type"]
+    if kind not in BASE_TASKS:
+        try:
+            from acestep.constants import TASK_INSTRUCTIONS as ACE_INSTRUCTIONS  # type: ignore
+            return ACE_INSTRUCTIONS.get(kind, TASK_INSTRUCTIONS[kind])
+        except Exception:  # noqa: BLE001 - older or newer layouts: fall back to the known text
+            return TASK_INSTRUCTIONS[kind]
+    classes = task_classes(task)
+    gen = getattr(handler, "generate_instruction", None)
+    if callable(gen):
+        try:
+            return gen(kind, track_name=classes[0] if kind != "complete" else None,
+                       complete_track_classes=classes if kind == "complete" else None)
+        except Exception as exc:  # noqa: BLE001
+            log(f"[task] generate_instruction failed ({exc}); using the known prompt")
+    if task.get("instruction"):
+        return str(task["instruction"])
+    if kind == "complete":
+        if not classes:
+            return TASK_INSTRUCTIONS["complete_default"]
+        return TASK_INSTRUCTIONS["complete"].format(TRACK_CLASSES=" | ".join(c.upper() for c in classes))
+    return TASK_INSTRUCTIONS[kind].format(TRACK_NAME=classes[0].upper())
+
+
+def apply_task(gp: dict, task: dict, handler=None) -> None:
+    """Audio tasks: E5 repaint/cover of `src_audio`, and the base-model tasks lego / extract /
+    complete (G2–G4), all through the same `task_type` + `src_audio` + `instruction` path.
+
+    The LM is skipped for these tasks (ACE-Step conditions on the source audio directly), so
+    `thinking` is off; the duration follows the source except for complete."""
     kind = task["type"]
     src = task.get("src_audio")
     if not src or not Path(src).is_file():
         raise JobError("missing_source", f"source audio not found: {src}")
-    try:
-        from acestep.constants import TASK_INSTRUCTIONS as ACE_INSTRUCTIONS  # type: ignore
-        instruction = ACE_INSTRUCTIONS.get(kind, TASK_INSTRUCTIONS[kind])
-    except Exception:  # noqa: BLE001 - older or newer layouts: fall back to the known text
-        instruction = TASK_INSTRUCTIONS[kind]
-    gp.update(task_type=kind, src_audio=str(src), instruction=instruction, thinking=False)
-    gp.pop("duration", None)
+    gp.update(task_type=kind, src_audio=str(src), instruction=task_instruction(task, handler), thinking=False)
+    if kind in SOURCE_LENGTH_TASKS:
+        gp.pop("duration", None)
     if kind == "repaint":
         gp.update(repainting_start=float(task["start"]), repainting_end=float(task["end"]),
                   chunk_mask_mode="explicit")  # what ACE-Step's own UI sends for Repaint
-    else:
+    elif kind == "cover":
         gp["audio_cover_strength"] = float(task.get("strength", 0.5))
+    elif kind == "lego":
+        # the new track spans the whole source (ACE-Step docs: lego with repainting 0..-1)
+        gp.update(repainting_start=0.0, repainting_end=-1.0)
 
 
 def _run_once(req: dict, plan: dict, seeds: list[int]):
@@ -509,8 +583,8 @@ def _run_once(req: dict, plan: dict, seeds: list[int]):
         if plan.get(knob) is not None:
             gp[knob] = plan[knob]
     task = req.get("task") or {}
-    if task.get("type") in ("repaint", "cover"):
-        apply_task(gp, task)
+    if task.get("type") in AUDIO_TASKS:
+        apply_task(gp, task, SESSION.dit)
     gc_kwargs = dict(batch_size=len(seeds), seeds=seeds, use_random_seed=False, audio_format=plan.get("audio_format", "flac"))
     params = GenerationParams(**supported(GenerationParams, gp, "params"))
     config = GenerationConfig(**supported(GenerationConfig, gc_kwargs, "config"))

@@ -2,6 +2,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { t } from "./i18n";
 import AutomationLane, { cutPoints } from "./Automation";
+import AddTrack from "./AddTrack";
 import AiEdit from "./AiEdit";
 import Issues from "./Issues";
 import MasterPanel, { useMaster } from "./Master";
@@ -766,6 +767,13 @@ export default function Editor({
           <h4>{t.stems.title}</h4>
         </summary>
         <Stems take={take} variant={variant} ops={ops} disabled={!ready} onDone={onTakesChanged} />
+      </details>
+
+      <details className="tone-section">
+        <summary>
+          <h4>{t.addTrack.title}</h4>
+        </summary>
+        <AddTrack source={{ take, variant, ops }} duration={view?.duration ?? 0} disabled={!ready} />
       </details>
 
       <details className="tone-section">

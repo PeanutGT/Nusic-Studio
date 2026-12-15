@@ -45,6 +45,9 @@ pub struct Pending {
     /// Name of the track it will become.
     pub name: String,
     pub strength: f64,
+    /// An added instrument (G2) rather than a performance of a MIDI track.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add: Option<super::addtrack::AddPending>,
 }
 
 fn round2(x: f64) -> f64 {
@@ -153,15 +156,19 @@ pub struct Settled {
     pub reason: Option<String>,
     /// Filled in by the caller once the result's audio is measured.
     pub measures: Option<Measures>,
+    /// The same for an added instrument (G2).
+    pub added: Option<super::addtrack::AddMeasures>,
+    /// G2: the added instrument, as queued.
+    pub add: Option<super::addtrack::AddPending>,
 }
 
 /// Settle the finished or failed entries of `pending`; waiting ones are left out. `free` is how
 /// many tracks the mix can still take.
-pub fn settle(pending: &[Pending], mut free: usize, state: impl Fn(&str) -> JobState) -> Vec<Settled> {
+pub fn settle(pending: &[Pending], mut free: usize, mut state: impl FnMut(&Pending) -> JobState) -> Vec<Settled> {
     let mut out = vec![];
     for p in pending {
-        let s = |track, take, reason| Settled { job: p.job.clone(), name: p.name.clone(), strength: p.strength, track, take, reason, measures: None };
-        match state(&p.job) {
+        let s = |track, take, reason| Settled { job: p.job.clone(), name: p.name.clone(), strength: p.strength, track, take, reason, measures: None, added: None, add: p.add.clone() };
+        match state(p) {
             JobState::Waiting => {}
             JobState::Gone(why) => out.push(s(None, None, Some(why))),
             JobState::Done { take, variant } if free > 0 => {
@@ -325,7 +332,7 @@ mod tests {
     fn check_counts_pending_results_against_the_track_limit() {
         let mut m = mix((0..5).map(|_| midi_track(4)).collect());
         assert!(check(&input(m.clone(), vec![0.3, 0.5, 0.7])).is_ok(), "5 + 3 = 8");
-        m.pending.push(Pending { job: "j".into(), name: "x".into(), strength: 0.5 });
+        m.pending.push(Pending { job: "j".into(), name: "x".into(), strength: 0.5, add: None });
         let e = check(&input(m, vec![0.3, 0.5, 0.7])).unwrap_err();
         assert!(e.contains("at most 2 more"), "{e}");
     }
@@ -369,9 +376,9 @@ mod tests {
 
     #[test]
     fn settle_places_finished_jobs_at_zero_and_skips_waiting_ones() {
-        let p = |job: &str, s| Pending { job: job.into(), name: format!("Melody（AI 演奏 {s:.2}）"), strength: s };
+        let p = |job: &str, s| Pending { job: job.into(), name: format!("Melody（AI 演奏 {s:.2}）"), strength: s, add: None };
         let pending = [p("a", 0.3), p("b", 0.5), p("c", 0.7), p("d", 0.9)];
-        let out = settle(&pending, 1, |job| match job {
+        let out = settle(&pending, 1, |p| match p.job.as_str() {
             "a" => JobState::Done { take: "t-a".into(), variant: 2 },
             "b" => JobState::Waiting,
             "c" => JobState::Gone("cancelled".into()),

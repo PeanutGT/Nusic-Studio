@@ -1772,3 +1772,11 @@ button.ms.on {
   color: var(--fg);
   box-shadow: inset -3px 0 0 color-mix(in srgb, var(--accent) 60%, transparent);
 }
+
+/* G2 add one instrument */
+.addtrack .warn-text {
+  color: var(--warn, #b7791f);
+}
+.addtrack progress {
+  width: 100%;
+}
