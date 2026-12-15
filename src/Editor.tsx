@@ -11,6 +11,7 @@ import MasterPanel, { useMaster } from "./Master";
 import { fmtTime, opText } from "./editText";
 import { fmtHz, hzAt, levelAt, SPEC_TICKS, specImage, yOf, type SpecImage } from "./Spectrogram";
 import Stems from "./Stems";
+import FineSep from "./FineSep";
 import Transcribe from "./Transcribe";
 import EffectsEditor from "./Effects";
 import PluginChain from "./Plugins";
@@ -780,6 +781,9 @@ export default function Editor({
         </summary>
         <Explain text={t.uiMode.explain.stems} />
         <Stems take={take} variant={variant} ops={ops} disabled={!ready} onDone={onTakesChanged} />
+        <Pro>
+          <FineSep take={take} variant={variant} ops={ops} disabled={!ready} onDone={onTakesChanged} />
+        </Pro>
       </details>
 
       <details className="tone-section">

@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod chords;
 pub mod config;
 pub mod edit;
+pub mod finesep;
 pub mod json;
 pub mod master;
 pub mod midi;

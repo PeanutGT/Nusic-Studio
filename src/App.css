@@ -1883,3 +1883,25 @@ label.inline {
     align-items: stretch;
   }
 }
+
+/* E6g finer stem separation */
+.finesep {
+  margin-top: 1rem;
+  border-top: 1px solid color-mix(in srgb, var(--fg) 10%, transparent);
+  padding-top: 0.5rem;
+}
+.finesep-grid {
+  overflow-x: auto;
+}
+.finesep-grid td {
+  vertical-align: top;
+  min-width: 11rem;
+}
+.finesep pre.log {
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.finesep .field input {
+  min-width: 28rem;
+}

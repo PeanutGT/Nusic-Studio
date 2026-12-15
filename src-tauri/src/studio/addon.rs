@@ -141,23 +141,38 @@ impl Runner {
         if self.busy() {
             return Err(format!("{what} is busy"));
         }
-        self.cancel.store(false, Ordering::Relaxed);
-        self.set(|s| *s = Status { state: State::Running, phase: "preparing".into(), source: Some(source), model: Some(model), ..Default::default() });
         let me = self.clone();
+        me.begin(source, model);
         std::thread::spawn(move || {
-            let t0 = std::time::Instant::now();
-            let r = work(&me);
-            let cancelled = me.cancelled();
-            me.set(|s| {
-                s.elapsed_s = Some((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0);
-                match r {
-                    Ok(id) => (s.state, s.phase, s.pct, s.take_id) = (State::Done, "done".into(), 1.0, Some(id)),
-                    Err(_) if cancelled => s.state = State::Cancelled,
-                    Err(e) => (s.state, s.error) = (State::Failed, Some(e)),
-                }
-            });
+            let _ = me.finish_job(std::time::Instant::now(), work);
         });
         Ok(())
+    }
+
+    /// Run `work` as one job on this thread (E6g runs its own list of jobs one after another).
+    /// The status shows it as running, then done / failed / cancelled; returns what `work` did.
+    pub fn run_job(&self, source: String, model: String, work: impl FnOnce(&Runner) -> Result<String, String>) -> Result<String, String> {
+        self.begin(source, model);
+        self.finish_job(std::time::Instant::now(), work)
+    }
+
+    fn begin(&self, source: String, model: String) {
+        self.cancel.store(false, Ordering::Relaxed);
+        self.set(|s| *s = Status { state: State::Running, phase: "preparing".into(), source: Some(source), model: Some(model), ..Default::default() });
+    }
+
+    fn finish_job(&self, t0: std::time::Instant, work: impl FnOnce(&Runner) -> Result<String, String>) -> Result<String, String> {
+        let r = work(self);
+        let cancelled = self.cancelled();
+        self.set(|s| {
+            s.elapsed_s = Some((t0.elapsed().as_secs_f64() * 10.0).round() / 10.0);
+            match &r {
+                Ok(id) => (s.state, s.phase, s.pct, s.take_id) = (State::Done, "done".into(), 1.0, Some(id.clone())),
+                Err(_) if cancelled => s.state = State::Cancelled,
+                Err(e) => (s.state, s.error) = (State::Failed, Some(e.clone())),
+            }
+        });
+        if cancelled && r.is_err() { Err("cancelled".into()) } else { r }
     }
 
     /// Run a worker, following its phase events; returns its `result` event.
