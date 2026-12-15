@@ -16,6 +16,17 @@ which keep their original licenses.
 - `ace_worker.py` and `resources/defaults/` come from the NutsSkills music-studio skill
   (also by PeanutGT, Apache-2.0).
 
+## Vendored source (src-tauri/resources/finesep/)
+
+- **Music-Source-Separation-Training** by Roman Solovyev (ZFTurbo), Copyright (c) 2024,
+  MIT License (`LICENSE-MSST`), https://github.com/ZFTurbo/Music-Source-Separation-Training
+  commit 629c103b. Used in `attend.py`, `bs_roformer.py`, `mel_band_roformer.py`, `mdx23c.py`.
+  Modified: imports point at the package; beartype, librosa's mel filter bank and
+  `utils.model_utils.prefer_target_instrument` are replaced by `_compat.py`.
+- **rotary-embedding-torch 0.3.5** by Phil Wang, Copyright (c) 2021, MIT License
+  (`LICENSE-rotary-embedding-torch`), https://github.com/lucidrains/rotary-embedding-torch.
+  Used verbatim in `rotary_embedding_torch.py`.
+
 ## Linked libraries
 
 - **LAME** (via the `mp3lame-encoder` crate), LGPL-2.0, statically linked for mp3 export.
@@ -25,5 +36,6 @@ which keep their original licenses.
 
 ## Downloaded at runtime (not distributed with the app)
 
-ACE-Step 1.5, stem separation models, basic-pitch / ADTOF / Transkun weights. Each
-keeps its own license.
+ACE-Step 1.5, stem separation models (demucs; the BS-RoFormer SW, MDX23C DrumSep and
+Mel-RoFormer karaoke checkpoints of the finer separation, whose authors publish no licence),
+basic-pitch / ADTOF / Transkun weights. Each keeps its own license.

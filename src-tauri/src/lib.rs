@@ -43,6 +43,9 @@ struct AppState {
     setup: setup::Setup,
     setup_layout: setup::Layout,
     stems: studio::stems::Stems,
+    /// Finer stem separation (E6g / G4): worker runs and checkpoint downloads.
+    finesep: studio::finesep::FineSep,
+    finesep_dl: Arc<studio::finesep::Downloads>,
     /// Download of the ACE-Step base model (G2–G4).
     basemodel: Arc<studio::basemodel::BaseModel>,
     transcriber: studio::transcribe::Transcriber,
@@ -928,6 +931,329 @@ fn stems_cancel(state: State<AppState>) {
     state.stems.cancel();
 }
 
+// ---- finer stem separation (E6g) and AI extract (G4) ----------------------------------------
+
+fn finesep_models_dir(state: &AppState) -> PathBuf {
+    studio::finesep::models_dir(&state.setup_layout.root)
+}
+
+fn finesep_fail(e: impl Into<String>) -> EngineError {
+    EngineError::new("finesep", e.into(), "")
+}
+
+/// Models, rows and what is ready: checkpoints on disk, the E5 add-on (every worker model needs
+/// its demucs / julius), the base model (extract); plus the download and the current run.
+#[tauri::command]
+fn finesep_catalog(state: State<AppState>) -> Value {
+    use studio::finesep::{self, Arch};
+    let root = finesep_models_dir(&state);
+    let stems_ok = studio::stems::installed(&stems_site(&state));
+    let base_ok = checkpoints(&state).map(|c| studio::basemodel::installed(&c)).unwrap_or(false);
+    let models: Vec<Value> = finesep::MODELS
+        .iter()
+        .map(|m| {
+            let files = m.download.is_none() || finesep::has_files(&root, m.id);
+            let ready = match m.arch {
+                Arch::Extract => base_ok,
+                _ => stems_ok && files,
+            };
+            let source = studio::json::read_json(&root.join(m.id).join("source.json")).ok().flatten();
+            json!({"model": m, "files": files, "ready": ready, "source": source,
+                   "folder": root.join(m.id).to_string_lossy()})
+        })
+        .collect();
+    json!({"rows": finesep::ROWS, "models": models, "stems_installed": stems_ok, "base_installed": base_ok,
+           "download": state.finesep_dl.status(), "status": state.finesep.status(), "waiting": state.finesep.waiting(),
+           "gate_db": finesep::GATE_DB, "overlap_r": finesep::OVERLAP_R})
+}
+
+/// Download a model's checkpoint and config (resumable; the URLs may be replaced).
+#[tauri::command]
+fn finesep_download(state: State<AppState>, id: String, ckpt_url: Option<String>, config_url: Option<String>) -> Result<(), EngineError> {
+    let (dl, root) = (state.finesep_dl.clone(), finesep_models_dir(&state));
+    if dl.status().model.is_some() {
+        return Err(finesep_fail("another model is downloading"));
+    }
+    std::thread::spawn(move || {
+        let _ = dl.install(&root, &id, ckpt_url, config_url, &|url, dest, cancel, progress| setup::download::download(url, dest, cancel, progress));
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn finesep_download_cancel(state: State<AppState>) {
+    state.finesep_dl.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Use a checkpoint and yaml config the person already has.
+#[tauri::command]
+async fn finesep_import(state: State<'_, AppState>, id: String, ckpt: String, config: String) -> Result<(), EngineError> {
+    let root = finesep_models_dir(&state);
+    tauri::async_runtime::spawn_blocking(move || studio::finesep::import_files(&root, &id, Path::new(&ckpt), Path::new(&config)))
+        .await
+        .map_err(|e| err(e.to_string()))?
+        .map_err(finesep_fail)
+}
+
+#[tauri::command]
+fn finesep_sessions(state: State<AppState>, take: String) -> Vec<studio::finesep::Session> {
+    studio::finesep::list(&state.ws(), &take)
+}
+
+/// A new session from a variant with its edits (the mix every run and measurement refers to).
+#[tauri::command]
+async fn finesep_create(state: State<'_, AppState>, input: studio::stems::StemsInput) -> Result<studio::finesep::Session, EngineError> {
+    let take = state.library()?.get(&input.id).ok_or_else(|| err(format!("unknown take '{}'", input.id)))?;
+    let path = variant_path(&take, input.variant)?;
+    let (cache, ws) = (state.edit_cache.clone(), state.ws());
+    let source = json!({"take": input.id, "variant": input.variant, "title": take["title"], "edits": input.ops.len()});
+    tauri::async_runtime::spawn_blocking(move || {
+        let mix = studio::stems::edited_source(&cache, &path, &input.ops)?;
+        studio::finesep::create(&ws, &mix, source)
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(finesep_fail)
+}
+
+/// The session, with finished extract runs (G4, through the generation queue) imported.
+#[tauri::command]
+async fn finesep_open(state: State<'_, AppState>, session: String) -> Result<studio::finesep::Session, EngineError> {
+    use studio::finesep::{self, RunState};
+    use studio::queue::QStatus;
+    let dir = finesep::session_dir(&state.ws(), &session).map_err(finesep_fail)?;
+    let (view, lib, lock) = (state.queue.view(), state.library()?, state.finesep.lock.clone());
+    tauri::async_runtime::spawn_blocking(move || -> Result<finesep::Session, String> {
+        let s = finesep::load(&dir)?;
+        for run in s.runs.iter().filter(|r| r.job.is_some() && matches!(r.state, RunState::Queued | RunState::Running)) {
+            let job = run.job.as_deref().unwrap_or("");
+            // (state, error, made take)
+            let (state, error, made) = match view.jobs.iter().find(|j| j.id == job) {
+                Some(j) => match (&j.status, &j.take_id) {
+                    (QStatus::Queued, _) => (RunState::Queued, None, None),
+                    (QStatus::Running, _) => (RunState::Running, None, None),
+                    (QStatus::Done, Some(t)) => (RunState::Done, None, Some(t.clone())),
+                    (QStatus::Cancelled, _) => (RunState::Cancelled, None, None),
+                    _ => (RunState::Failed, Some(j.error.as_ref().map_or("failed".into(), |e| e.message.clone())), None),
+                },
+                None => match lib.list().iter().filter_map(|t| t["id"].as_str()).find(|id| lib.get(id).is_some_and(|m| m["job"] == job)) {
+                    Some(t) => (RunState::Done, None, Some(t.to_string())),
+                    None => (RunState::Failed, Some("the job is gone (the app was restarted before it finished)".into()), None),
+                },
+            };
+            let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let outcome = match made {
+                Some(t) => (|| -> Result<(), String> {
+                    let take = lib.get(&t).ok_or_else(|| format!("unknown take '{t}'"))?;
+                    let v = take["variants"].as_array().and_then(|v| v.first()).and_then(|v| v["index"].as_i64()).ok_or("the extract made no audio")?;
+                    let path = variant_path(&take, v).map_err(|e| e.message)?;
+                    finesep::settle_extract(&dir, &run.id, &studio::post::audio::decode(&path)?)
+                })(),
+                None => Ok(()),
+            };
+            let mut cur = finesep::load(&dir)?;
+            if let Some(r) = cur.run_mut(&run.id)
+                && r.state != RunState::Done
+            {
+                match outcome {
+                    Err(e) => (r.state, r.error) = (RunState::Failed, Some(e)),
+                    Ok(()) => (r.state, r.error) = (state, error),
+                }
+                finesep::save(&dir, &cur)?;
+            }
+        }
+        finesep::load(&dir)
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(finesep_fail)
+}
+
+/// Add a run to a session: a worker run (queued behind the other runs), or an extract (G4) in
+/// the generation queue. A silent input stem is recorded as skipped.
+#[tauri::command]
+async fn finesep_run(
+    state: State<'_, AppState>,
+    session: String,
+    model: String,
+    input: Option<studio::finesep::CellRef>,
+    device: Option<String>,
+) -> Result<studio::finesep::Session, EngineError> {
+    use studio::finesep::{self, Arch, Plan};
+    let dir = finesep::session_dir(&state.ws(), &session).map_err(finesep_fail)?;
+    let m = finesep::find_model(&model).ok_or_else(|| finesep_fail(format!("unknown model '{model}'")))?;
+    let device = device.unwrap_or_else(|| "auto".into());
+    if !["auto", "cuda", "cpu"].contains(&device.as_str()) {
+        return Err(finesep_fail(format!("unknown device '{device}'")));
+    }
+    let root = finesep_models_dir(&state);
+    if m.arch == Arch::Extract {
+        if !studio::basemodel::installed(&checkpoints(&state)?) {
+            return Err(finesep_fail("AI extract needs the base model: download it first (about 4.8 GB, 加一條樂器 → lego)"));
+        }
+    } else {
+        if !studio::stems::installed(&stems_site(&state)) {
+            return Err(finesep_fail("install stem separation first (editor → 分軌): the finer separation uses its demucs and resampler"));
+        }
+        if m.download.is_some() && !finesep::has_files(&root, m.id) {
+            return Err(finesep_fail(format!("{} has no checkpoint yet: download it or choose your own files", m.label)));
+        }
+    }
+    let lock = state.finesep.lock.clone();
+    let planned = {
+        let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = finesep::load(&dir).map_err(finesep_fail)?;
+        let plan = finesep::plan_run(&s, &model, input).map_err(finesep_fail)?;
+        let (Plan::Run(run) | Plan::Skip(run)) = plan.clone();
+        s.runs.push(run.clone());
+        finesep::save(&dir, &s).map_err(finesep_fail)?;
+        matches!(plan, Plan::Run(_)).then_some((run, s))
+    };
+    let Some((run, s)) = planned else { return finesep::load(&dir).map_err(finesep_fail) };
+    let fail_run = |e: String| {
+        let _g = lock.lock().unwrap_or_else(|p| p.into_inner());
+        if let Ok(mut s) = finesep::load(&dir)
+            && let Some(r) = s.run_mut(&run.id)
+        {
+            (r.state, r.error) = (finesep::RunState::Failed, Some(e.clone()));
+            let _ = finesep::save(&dir, &s);
+        }
+        finesep_fail(e)
+    };
+    if let Some(class) = finesep::extract_class(m) {
+        let cache_dir = state.ws().join("cache").join("ai-src");
+        let (d2, inp) = (dir.clone(), run.input.clone());
+        let title = s.source["title"].as_str().unwrap_or("track").to_string();
+        let source = json!({"finesep": s.id, "run": run.id, "input": run.input, "take": s.source["take"], "variant": s.source["variant"], "title": title});
+        let name = format!("{}-{}-extract", s.id, run.id);
+        let spec = tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
+            let a = finesep::input_audio(&d2, inp.as_ref())?;
+            let file = studio::aiedit::write_source(&a, &cache_dir, &name)?;
+            finesep::extract_spec(class, &title, source, a.seconds(), &file)
+        })
+        .await
+        .map_err(|e| err(e.to_string()))?
+        .map_err(&fail_run)?;
+        let job = state.queue.submit(spec).map_err(|e| fail_run(e.message))?;
+        let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = finesep::load(&dir).map_err(finesep_fail)?;
+        if let Some(r) = s.run_mut(&run.id) {
+            r.job = Some(job);
+        }
+        finesep::save(&dir, &s).map_err(finesep_fail)?;
+        return Ok(s);
+    }
+    let python = ace_python(&state).map_err(|e| fail_run(e.message))?;
+    // a generation holds the GPU: separate on the CPU meanwhile (E5 rule)
+    let device = if device == "auto" && state.queue.view().current.is_some() { "cpu".to_string() } else { device };
+    let files = m.download.map(|_| finesep::model_files(&root, m.id));
+    state.finesep.enqueue(finesep::Job {
+        python,
+        script: state.worker_script.with_file_name("finesep_worker.py"),
+        site: stems_site(&state),
+        dir: dir.clone(),
+        run: run.id.clone(),
+        model: m,
+        files,
+        device,
+    });
+    finesep::load(&dir).map_err(finesep_fail)
+}
+
+#[tauri::command]
+fn finesep_cancel(state: State<AppState>) {
+    state.finesep.cancel();
+}
+
+/// What to listen to in the grid.
+#[derive(serde::Deserialize)]
+struct FinePreview {
+    /// mix | cell (the stem alone) | without (the mix with the stem taken out)
+    kind: String,
+    #[serde(default)]
+    cell: Option<studio::finesep::CellRef>,
+}
+
+/// Write a preview WAV for the grid and return its path (played through the asset protocol).
+#[tauri::command]
+async fn finesep_preview(state: State<'_, AppState>, session: String, what: FinePreview) -> Result<String, EngineError> {
+    use studio::finesep;
+    let dir = finesep::session_dir(&state.ws(), &session).map_err(finesep_fail)?;
+    let preview_dir = state.preview_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+        let mix = finesep::mix_of(&dir)?;
+        let (audio, tag) = match (what.kind.as_str(), &what.cell) {
+            ("mix", _) => (mix, "mix".to_string()),
+            ("cell", Some(c)) => (studio::post::audio::decode(&finesep::cell_path(&dir, &c.run, &c.row))?, format!("{}-{}", c.run, c.row)),
+            ("without", Some(c)) => (finesep::minus(&mix, &studio::post::audio::decode(&finesep::cell_path(&dir, &c.run, &c.row))?), format!("{}-{}-without", c.run, c.row)),
+            _ => return Err("unknown preview".into()),
+        };
+        std::fs::create_dir_all(&preview_dir).map_err(|e| e.to_string())?;
+        let path = preview_dir.join(format!("finesep-{session}-{tag}.wav"));
+        studio::post::audio::encode(&audio, &path, "wav", &Default::default())?;
+        Ok(path.to_string_lossy().into_owned())
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(finesep_fail)
+}
+
+/// Measure a set of picks without writing a take (and remember them in the session).
+#[tauri::command]
+async fn finesep_report(state: State<'_, AppState>, session: String, picks: Vec<studio::finesep::Pick>) -> Result<studio::finesep::Report, EngineError> {
+    use studio::finesep;
+    let dir = finesep::session_dir(&state.ws(), &session).map_err(finesep_fail)?;
+    let lock = state.finesep.lock.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<finesep::Report, String> {
+        let s = finesep::load(&dir)?;
+        finesep::check_picks(&s, &picks)?;
+        let mix = finesep::mix_of(&dir)?;
+        let (parts, residual) = finesep::compose(&mix, finesep::load_picks(&dir, &picks)?);
+        let rep = finesep::report(&mix, &picks, &parts, &residual);
+        let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = finesep::load(&dir)?;
+        s.picks = picks;
+        finesep::save(&dir, &s)?;
+        Ok(rep)
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(finesep_fail)
+}
+
+/// Write the picks and the residual as a new take (variants add up to the mix).
+#[tauri::command]
+async fn finesep_make(state: State<'_, AppState>, session: String, picks: Vec<studio::finesep::Pick>) -> Result<Value, EngineError> {
+    use studio::finesep;
+    let dir = finesep::session_dir(&state.ws(), &session).map_err(finesep_fail)?;
+    let (out_root, lock) = (state.library()?.out_root, state.finesep.lock.clone());
+    tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
+        let s = finesep::load(&dir)?;
+        let (id, rep) = finesep::make_take(&dir, &out_root, &s, &picks)?;
+        let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = finesep::load(&dir)?;
+        s.picks = picks;
+        s.made.push(id.clone());
+        finesep::save(&dir, &s)?;
+        Ok(json!({"take_id": id, "report": rep}))
+    })
+    .await
+    .map_err(|e| err(e.to_string()))?
+    .map_err(finesep_fail)
+}
+
+/// Move a session (its runs' stems) to the trash; takes made from it stay.
+#[tauri::command]
+fn finesep_delete(state: State<AppState>, session: String) -> Result<(), EngineError> {
+    let ws = state.ws();
+    let dir = studio::finesep::session_dir(&ws, &session).map_err(finesep_fail)?;
+    let busy = state.finesep.status();
+    if busy.source.as_deref() == Some(session.as_str()) && busy.state == studio::addon::State::Running {
+        return Err(finesep_fail("a run of this session is in progress: cancel it first"));
+    }
+    studio::pipeline::move_to_trash(&ws, &dir).map(|_| ()).map_err(|e| finesep_fail(e.to_string()))
+}
+
 // ---- audio to MIDI (E7) --------------------------------------------------------------------
 
 fn transcribe_site(state: &AppState) -> PathBuf {
@@ -1409,7 +1735,7 @@ pub fn run() {
             let plugin_list = app.path().app_data_dir()?.join("plugins.json");
             let preview_dir = app.path().app_cache_dir()?.join("preview");
             let _ = std::fs::remove_dir_all(&preview_dir); // previews are throwaway; start clean
-            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), mix_cache: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script, setup, setup_layout, stems: Default::default(), basemodel: Default::default(), transcriber: Default::default(), midi_cache: Default::default(), soundfonts: Default::default(), recorder: Default::default(), plugin_list, plugin_windows });
+            app.manage(AppState { edit_cache: Default::default(), edit_rev: Default::default(), mix_cache: Default::default(), preview_dir, engine, queue, studio, settings, settings_path, worker_script, setup, setup_layout, stems: Default::default(), finesep: Default::default(), finesep_dl: Default::default(), basemodel: Default::default(), transcriber: Default::default(), midi_cache: Default::default(), soundfonts: Default::default(), recorder: Default::default(), plugin_list, plugin_windows });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1483,6 +1809,19 @@ pub fn run() {
             stems_install,
             stems_start,
             stems_cancel,
+            finesep_catalog,
+            finesep_download,
+            finesep_download_cancel,
+            finesep_import,
+            finesep_sessions,
+            finesep_create,
+            finesep_open,
+            finesep_run,
+            finesep_cancel,
+            finesep_preview,
+            finesep_report,
+            finesep_make,
+            finesep_delete,
             transcribe_status,
             transcribe_install,
             transcribe_start,

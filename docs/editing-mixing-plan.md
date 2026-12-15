@@ -36,6 +36,8 @@
 
 - **限幅器／壓縮**：預設維持線性增益（沿用 v3.7，不壓縮動態）。一鍵母帶的「Punch」風格需要限幅器或壓縮，只放在進階、需手動開啟，不影響預設輸出（2026-12-05 決定）。
 
+- **E6g 細分軌**（2026-12-15，自主決定，見「E6g 實作」）：不另裝外掛，RoFormer／MDX23C 的模型碼內建、沿用 E5 外掛的 demucs 與 julius；社群權重從固定版本的 Hugging Face 鏡像下載並核對 SHA-256，網址可改、可自備；r 定義為這軌與「混音 − 這軌」的波形相關；殘差用解碼後的分軌計算，讓加總誤差只剩一次 24-bit 量化；結果作品的 task type 用 `stems` 讓既有流程直接可用；比較表只在專業模式顯示。
+
 ## E2 實作（2026-12）
 
 - 母帶＝響度預設（`postprocess.loudness_presets`）＋風格。Natural（預設）就是原本的 `loudnorm`：一次線性增益，受真峰值上限限制。Punch：先以 2:1、軟膝 6 dB 壓縮高於整合響度 +2 dB 的部分，再增益到目標，最後用 5 ms 前瞻限幅器壓在上限（最多 6 dB）；不到目標時回報差距（`src-tauri/src/studio/post/dynamics.rs`）。
@@ -80,7 +82,7 @@ E6 把工作台補成能從零編曲的 DAW，但守住前面的技術決定：*
 | E6e 錄音 | 從麥克風或線路輸入錄成新作品；在混音裡邊播邊錄到某一軌（疊錄），有輸入音量表 | Rust 用 cpal 同時播放與錄音，以樣本數對齊，另有可調的延遲補償；錄音檔是 48 kHz 24-bit WAV，之後就是一般作品 |
 | E6f 第三方外掛 | 載入 VST3 與 CLAP 效果外掛（之後可加樂器外掛），打開外掛自己的視窗調整，套在編輯器與混音每軌的效果鏈；外掛設定（狀態）存在編輯清單／混音檔 | 外掛在**獨立的外掛主機行程**裡載入與渲染（app 附帶的小執行檔），外掛當掉只結束那個行程，app 顯示錯誤並略過該外掛；試聽與匯出都透過同一個主機行程以離線方式渲染，所以仍是試聽＝匯出。外掛視窗由主機行程開成獨立視窗。掃描 Windows 標準外掛資料夾（`%COMMONPROGRAMFILES%\VST3`、`%COMMONPROGRAMFILES%\CLAP`），可加自訂資料夾 |
 
-E6f 的取捨（Peanut 2026-12-06 決定做完整第三方外掛）：外掛的輸出由外掛決定，本 repo 只能保證「同一份外掛狀態、同一個主機行程渲染」的試聽與匯出一致，無法像內建效果一樣用單元測試驗證逐樣本結果；含隨機性或依即時時間運作的外掛可能每次渲染略有不同。E6f 排在最後，先完成 E6a–E6e 的內建流程。其他之後再評估的：時間伸縮與移調、MIDI 鍵盤即時輸入。
+E6f 的取捨（Peanut 2026-12-06 決定做完整第三方外掛）：外掛的輸出由外掛決定，本 repo 只能保證「同一份外掛狀態、同一個主機行程渲染」的試聽與匯出一致，無法像內建效果一樣用單元測試驗證逐樣本結果；含隨機性或依即時時間運作的外掛可能每次渲染略有不同。E6f 排在最後，先完成 E6a–E6e 的內建流程。E6g 細分軌（多模型比較、殘差軌、G4 AI 抽軌）見「E6g 實作」。其他之後再評估的：時間伸縮與移調、MIDI 鍵盤即時輸入。
 
 ## E6a 實作（2026-12）
 
@@ -139,6 +141,34 @@ E6f 的取捨（Peanut 2026-12-06 決定做完整第三方外掛）：外掛的�
 - **何時關視窗**：使用者關掉、外掛自己關掉、調整鏈的順序或移除外掛、換到別的版本／軌道或離開頁面時都會關；主機行程結束時介面會把所有視窗標成已關閉。
 - **已知限制**：復原（Ctrl+Z）不會更新已開著的視窗內容，要關掉再開；外掛的縮放（高 DPI）由 Windows 處理，主機沒有另外設定。
 - **測試**：測試外掛加了一個增益參數（CLAP 0–4，VST3 正規化值＝增益／4，VST3 的 controller 值只能經由 `process` 進到音訊端）。`window_edits_come_back_as_state` 以不開視窗的模式模擬「在視窗裡改參數」，確認兩種格式都會送出新狀態、關閉時送出最後狀態、用那份狀態渲染出相同增益；在 Windows 上另外確認真的開視窗時，沒有介面的外掛會得到錯誤訊息而主機仍正常。
+
+## E6g 實作（2026-12）
+
+細分軌：同一首用多個模型分軌、排成比較表、每一列挑一個版本，加上殘差軌建立成新作品。G4（AI 抽軌）是它的實驗層，見 [creation-plan.md](creation-plan.md)「G4 實作」。
+
+- **入口**：編輯器「分軌」區塊下方的「細分軌（多模型比較）」，只在專業模式顯示（H1）。先「用目前版本開新工作階段」：來源是套用編輯清單後的版本（不含母帶），寫成 `<工作區>/finesep/<id>/mix.flac`（24-bit），之後所有分軌與量測都對它算。工作階段存在 `session.json`，每次分軌的候選分軌在 `runs/<r#>/<列>.flac`；原作品不動，工作階段可整個移到 trash（已建立的作品不受影響）。
+- **三層**（Peanut 決定的流程；每次分軌是一個 run，同一個工作階段可對同一層跑多個模型來比較）：
+  1. 混音 → 4／6 軌：htdemucs、htdemucs_ft、htdemucs_6s（E5／E7b 的 demucs），或 BS-RoFormer SW（6 軌：貝斯、鼓、其他、人聲、吉他、鋼琴）。
+  2. 某個 run 的「鼓」→ MDX23C DrumSep（大鼓、小鼓、筒鼓、腳踏鈸、疊音鈸、碎音鈸）；某個 run 的「人聲」→ Mel-RoFormer 卡拉 OK（主唱；和聲＝輸入 − 主唱，所以兩軌加總等於輸入）。
+  3. （G4，實驗性）某個 run 的「其他」或原混音 → ACE-Step base 的 extract，一次一類：弦樂、銅管、木管、合成器。
+- **靜音略過**：每格量 E7 的 p95 音量（400 ms RMS 視窗的第 95 百分位），低於 -45 dBFS（E7 轉譜的門檻）標成靜音；拿靜音的格子當下一層輸入時，那次 run 直接記成「略過」並寫出它的音量，不跑模型。
+- **執行**：worker run 在 app 內排成一列、一次一個（`studio/finesep.rs` 的 `FineSep`，沿用 E5 的 `addon::Runner`；`Runner` 多了 `run_job`，讓同一條執行緒依序跑多個工作，`spawn` 改成呼叫它，行為不變）。運算「自動」跟 E5 一樣：送出時生成佇列在跑就用 CPU。extract run 走生成佇列（和 G2 的 lego 同一條路），打開工作階段（或面板每 1.5 秒更新）時，完成的結果會被讀進工作階段。可取消目前的 run（排隊的一起取消）。
+- **worker**（`resources/finesep_worker.py`）：用 ACE-Step 的 Python，PYTHONPATH 最前面是 E5 分軌外掛資料夾（demucs、julius 用來重新取樣），所以**不需要另裝外掛**（但要先裝 E5 的分軌外掛）。BS-RoFormer、Mel-Band RoFormer、MDX23C 的模型程式碼取自 ZFTurbo/Music-Source-Separation-Training（MIT，commit `629c103b`）放在 `resources/finesep/`，改動只有 import 路徑，以及 `_compat.py` 取代 beartype（推論不需要型別檢查）、librosa 的 mel 濾波器組（numpy 重寫，與 librosa 0.11 比對最大差 9e-10）、`prefer_target_instrument` 與 ml_collections 的設定讀取（yaml＋`!!python/tuple`）；rotary-embedding-torch 0.3.5（MIT，MSST 固定的版本）也原樣放進來。需要的套件只剩 ACE-Step 環境已有的 torch、einops、numpy、pyyaml、packaging。推論沿用 MSST 的分段重疊相加（chunk、`num_overlap`、每段頭尾 1/10 線性淡化、兩端 reflect 補邊），GPU 用 fp16 autocast、batch 1。音訊以原始 stereo float32（工作階段取樣率）進出，模型需要 44.1 kHz 時 worker 自己用 julius 轉換再轉回，長度補齊到輸入。
+- **模型檔**：demucs 照 E5 由 demucs 自己下載。其他三個是社群模型，第一次使用時下載到 `<引擎資料夾>/finesep/models/<id>/`（`.part` 可續傳），從 Hugging Face 的固定版本鏡像 `Politrees/UVR_resources@929e057b`（repo 標 MIT；原作者未標授權）。網址可在面板改（例如改回原作者的 GitHub release），也可「用自己的檔案」選 .ckpt 與 .yaml。用預設網址時核對大小與 SHA-256，改過網址或自備的檔案標示「未核對」。2026-12-15 經 Hugging Face API 查到的檔案：
+
+  | 模型 | 權重檔 | 位元組 | SHA-256 | 設定檔（位元組） |
+  |---|---|---|---|---|
+  | BS-RoFormer SW（6 軌） | `models/Roformer/BandSplit/model_BandSplit-Roformer_SW_by-jarredou.ckpt` | 699,412,152 | `24e7d35ee9c64415673d3fd33e06a67cac2c103c5df6267ba1576459c775916e` | `config_BandSplit-Roformer_SW_by-jarredou.yaml`（4,613） |
+  | MDX23C DrumSep（aufr33／jarredou，6 軌） | `models/MDX23C/MDX23C-DrumSep-aufr33-jarredou.ckpt` | 437,652,699 | `d2a4aa53eb584d21eead358a4e66d1882ad182911be018f052b5da73be9096d0` | `config_drumsep_mdx23c.yaml`（2,417） |
+  | Mel-RoFormer 卡拉 OK（aufr33／viperx） | `models/Roformer/MelBand/mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt` | 913,096,801 | `1de20d459332fe8869aeb01327a31df0032262706e1365114e852dc271779813` | `config_melband_roformer_karaoke_aufr33_viperx_sdr_10.1956.yaml`（1,726） |
+
+  DrumSep 的同一個檔案（相同 SHA-256）也在 `Sucial/MSST-WebUI`，MSST 的預訓練模型表列的原始位置是 jarredou/models 的 GitHub release；卡拉 OK 原本的 `jarredou/aufr33-viperx-karaoke-melroformer-model` repo 現在回 401（已不公開）。SW 的設定是 6 軌、dim 256、depth 12、chunk 588,800 樣本（44.1 kHz 約 13.4 秒）、`num_overlap` 2；DrumSep chunk 130,560、overlap 4；卡拉 OK chunk 352,800、overlap 4、只輸出 Vocals（target）。
+- **量測**（Rust，每格在讀進工作階段時算好存起來）：p95 音量（靜音門檻用）、整首 RMS dBFS、整合響度 LUFS、能量占比（這軌能量／原混音能量 %）、**r**＝這軌與「原混音 − 這軌」的皮爾森相關係數（兩聲道所有樣本）。r 的定義理由：兩個分得乾淨的聲源在波形上約不相關（r ≈ 0）；這軌混進別的聲音（漏音），或自己的聲音有一部分留在其他地方，都會讓 r 變正（測試：兩個獨立雜訊各一半，乾淨的 |r| < 0.05；混進 30% 的另一個 r > 0.2；只保留 70% 的自己 r > 0.2）。它是量「這軌和其餘部分有多少共同成分」，不是 SDR。每個 run 另記「未分出 dB」：輸入減去這次所有分軌後的能量相對輸入（-120＝加總剛好等於輸入；extract 只抽一類，數字自然高）。
+- **比較表與選用**：列＝分軌（有父子關係：大鼓等屬於鼓、主唱／和聲屬於人聲、弦樂等屬於其他），欄＝完成的 run。每格可「單獨聽」、「聽去掉這軌的混音」（混音 − 這格），另有「聽原混音」；試聽檔寫在預覽資料夾（16-bit WAV）。每列可勾一個或多個格子，勾多個＝取平均（簡單的 ensemble）。不允許同時選一列和它的子列（例如鼓和大鼓），也不允許同一列選兩次；這是依列的定義擋。定義擋不到的重複（例如 4 軌 htdemucs 的「其他」本來就含吉他，又另外選了 6 軌模型的吉他）用量測抓：選用的軌兩兩算波形 r，大於 0.3 就列出「可能是同一個聲音被選了兩次」。選用一改，Rust 就重算選用結果（每軌量測、殘差軌的能量占比與 p95 音量、重疊清單），並記在工作階段裡。
+- **建立新作品**：`make_take` 依表格的列順序寫出選用的分軌（FLAC 24-bit），**解碼回來**後才算殘差＝原混音 − Σ 選用，寫成最後一個版本「殘差」，再把所有檔案解碼回來量 |原混音 − Σ 所有版本| 的最大值（線性與 dBFS），寫進 `meta.json` 的 `finesep` 並顯示。因為殘差是用量化後的分軌算的，誤差只剩殘差自己的 24-bit 量化（測試：< 2⁻²²）；殘差超過 ±1 被截掉時這個數字會變大，照實顯示。新作品的 `spec.task.type` 是 `stems`（`model: "finesep"`，列出每列用了哪些 run），所以編輯器、混音、匯出、E7 轉譜都把它當一般分軌作品；「用這個作品開新混音」每個版本一軌。
+- **預估時間**：demucs 用 E5／E7-0 實測（htdemucs GPU 20.7 秒、CPU 52.7 秒／120 秒；htdemucs_6s GPU 17.5 秒；htdemucs_ft GPU 34.1 秒）按長度換算；BS-RoFormer SW、DrumSep、卡拉 OK 顯示「未實測」，不編數字；extract 用 G2 的 base 模型估計（未實測）。
+- **測試**（`cargo test finesep`，12 個）：列的父子與每個模型的輸出都對到已知列、下載網址都在固定版本鏡像下、SHA-256 長度；量測（乾淨 r ≈ 0、漏音與缺漏都讓 r 變大、正弦波的 RMS、占比、靜音判定）；未分出 dB 與加總誤差；run 的輸入檢查（DrumSep 只吃鼓、extract 吃其他或混音、未完成的輸入、不存在的 run）與靜音略過；選用檢查（重疊、重複、缺格、空）；殘差使加總相等、平均＝ensemble、重複選用被 r 抓到；工作階段建立 → 讀入長短不一的分軌 → 建立作品（版本順序、殘差最後、加總誤差 < 2⁻²²、spec 是 stems、錯誤的選用不留檔案）；extract 的 spec 經過 E5 的來源處理後 worker 收到 `type: extract`、`track` 與 ACE-Step 的 instruction，完成後讀入工作階段、取樣率不同時拒絕；原始 f32 來回、worker 參數；檢查碼（大小、SHA-256、改過網址不核對、下載經暫存檔、自備檔案）；用假 worker 跑兩個排隊的 run（一個成功、一個 OOM 失敗）；以及有 Python＋numpy 時直接跑 worker 的分段重疊相加（三種長度用恆等模型還原輸入，誤差 < 1e-5）、卡拉 OK 的補集命名、mel 濾波器組。
+- **限制**：BS-RoFormer、DrumSep、卡拉 OK 在 RTX 3050 4 GB 上的時間、顯存、會不會 OOM 都還沒量（worker 的「自動」在顯存剩 2 GB 以上才用 GPU，這個門檻也待實測校正）；SW 的權重來源與訓練資料不明，所以網址可改。內建的 MSST 版本預設 `zero_dc`（istft 前把 0 Hz 歸零），只影響直流成分。量測只看波形，不是分離品質的標準分數（SDR），比較表的用途是讓人邊聽邊看數字挑。工作階段是在 app 開著時運作的：worker run 在 app 關掉時中斷（重開後那一列停在「進行中」，要重新加入）。E7 轉譜目前只認 drums／bass／other／vocals／guitar／piano，細分出的大鼓等會用 basic-pitch（E7d 再接）。
 
 ## 待決事項
 
