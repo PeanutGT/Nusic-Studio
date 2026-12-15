@@ -2,7 +2,7 @@
   "name": "nusic-studio",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
