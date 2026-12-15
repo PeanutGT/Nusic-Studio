@@ -12,7 +12,7 @@ import ChordTrack from "./Chords";
 import Accomp from "./Accomp";
 import AddTrack from "./AddTrack";
 import Perform from "./Perform";
-import PianoRoll, { pickMidi, saveMidi, useSoundFonts } from "./PianoRoll";
+import PianoRoll, { pickMidi, pickScore, saveMidi, saveScore, useSoundFonts } from "./PianoRoll";
 import PluginChain from "./Plugins";
 import Recorder from "./Recorder";
 import ToneEditor from "./Tone";
@@ -570,34 +570,89 @@ export default function Mixer({
       setDetecting(false);
     }
   };
+  /**
+   * Put imported parts into the mix as one change: the selected empty MIDI track takes the first
+   * part, the rest get new tracks; a mix without a tempo takes the file's (and its bar length).
+   * Returns how many parts did not fit.
+   */
+  const placeParts = (ti: number, parts: [string, MidiPart][], bpm: number | null, beatsPerBar: number | null, extra?: (m: Mix) => void) => {
+    let skipped = 0;
+    change((m) => {
+      const rest = [...parts];
+      const tr = m.tracks[ti];
+      if (tr?.midi && tr.midi.notes.length === 0 && rest.length) {
+        const [name, part] = rest.shift()!;
+        tr.midi = { ...part, soundfont: tr.midi.soundfont ?? null };
+        if (tr.name === t.midi.defaultTrack(ti + 1) || !tr.name) tr.name = name;
+      }
+      for (const [name, part] of rest) {
+        if (m.tracks.length >= MAX_TRACKS) skipped++;
+        else m.tracks.push(newMidiTrack(m.tracks.length + 1, part, name));
+      }
+      if (!m.tempo && bpm) m.tempo = { bpm: Math.round(bpm * 100) / 100, beats_per_bar: beatsPerBar ?? 4, offset: 0 };
+      extra?.(m);
+      return m;
+    });
+    return skipped;
+  };
   /** Import a .mid: the selected empty MIDI track takes the first part, the rest get new tracks. */
   const importMidi = async (ti: number) => {
     try {
       const r = await pickMidi();
       if (!r || !mix) return;
-      let skipped = 0;
       let chordsIn = 0;
-      change((m) => {
-        const parts = [...r.parts];
-        const tr = m.tracks[ti];
-        if (tr?.midi && tr.midi.notes.length === 0 && parts.length) {
-          const [name, part] = parts.shift()!;
-          tr.midi = { ...part, soundfont: tr.midi.soundfont ?? null };
-          if (tr.name === t.midi.defaultTrack(ti + 1) || !tr.name) tr.name = name;
-        }
-        for (const [name, part] of parts) {
-          if (m.tracks.length >= MAX_TRACKS) skipped++;
-          else m.tracks.push(newMidiTrack(m.tracks.length + 1, part, name));
-        }
-        if (!m.tempo && r.bpm) m.tempo = { bpm: Math.round(r.bpm * 100) / 100, beats_per_bar: 4, offset: 0 };
+      const skipped = placeParts(ti, r.parts, r.bpm, null, (m) => {
         // chord markers (H2) fill an empty chord track
         if (r.chords.length && !m.chords?.length) {
           m.chords = r.chords;
           chordsIn = r.chords.length;
         }
-        return m;
       });
       setNote([t.midi.imported(r.parts.length, r.bpm), skipped ? t.midi.tooMany(skipped) : "", chordsIn ? t.midi.chordsImported(chordsIn) : ""].filter(Boolean).join("；"));
+    } catch (e) {
+      setErr(errorText(e));
+    }
+  };
+  /** Import a MusicXML score (G5), like a .mid; the first key signature fills an unset mix key. */
+  const importScore = async (ti: number) => {
+    try {
+      const r = await pickScore();
+      if (!r || !mix) return;
+      const at = (beat: number) => {
+        const bpb = mix.tempo?.beats_per_bar ?? r.beats_per_bar ?? 4;
+        return t.score.at(Math.floor(beat / bpb + 1e-9) + 1, beat - Math.floor(beat / bpb + 1e-9) * bpb);
+      };
+      const keySet = !mix.key && r.key ? r.key : null;
+      const skipped = placeParts(ti, r.parts, r.bpm, r.beats_per_bar, (m) => {
+        if (keySet) m.key = keySet;
+      });
+      const first = r.times[0];
+      setNote(
+        [
+          t.score.imported(r.parts.length, r.title, r.bpm),
+          mix.tempo && r.bpm && Math.abs(mix.tempo.bpm - r.bpm) > 0.005 ? t.score.keptTempo(mix.tempo.bpm, r.bpm) : "",
+          r.tempos.length > 1 ? t.score.tempoChanges(r.tempos.length - 1) : "",
+          first && r.beats_per_bar == null && !mix.tempo ? t.score.oddMeter(`${first.beats}/${first.beat_type}`) : "",
+          r.times.length > 1 ? t.score.timeChanges(r.times.map((x) => `${at(x.beat)} ${x.beats}/${x.beat_type}`).join("、")) : "",
+          r.keys.length > 1 ? t.score.keyChanges(r.keys.map((k) => `${at(k.beat)} ${k.key}`).join("、")) : "",
+          keySet ? t.score.keySet(keySet) : "",
+          r.pickup_pad > 0 ? t.score.pickup(r.pickup_pad) : "",
+          r.skipped.grace || r.skipped.cue ? t.score.skipped(r.skipped.grace, r.skipped.cue) : "",
+          r.skipped.over_limit ? t.score.overLimit(r.skipped.over_limit) : "",
+          skipped ? t.midi.tooMany(skipped) : "",
+        ]
+          .filter(Boolean)
+          .join("；"),
+      );
+    } catch (e) {
+      setErr(errorText(e));
+    }
+  };
+  const exportScore = async (ti: number) => {
+    const tr = mix?.tracks[ti];
+    if (!tr?.midi) return;
+    try {
+      if (await saveScore(tr.midi, mix!.tempo ?? DEFAULT_TEMPO, tr.name, mix!.key ?? null)) setNote(t.score.exported);
     } catch (e) {
       setErr(errorText(e));
     }
@@ -1387,6 +1442,8 @@ export default function Mixer({
                       onCommit={(p) => track(selTrack, (x) => void (x.midi = p))}
                       onImport={() => importMidi(selTrack)}
                       onExport={() => exportMidi(selTrack)}
+                      onImportScore={() => importScore(selTrack)}
+                      onExportScore={() => exportScore(selTrack)}
                     />
                     <Perform
                       mix={mix}

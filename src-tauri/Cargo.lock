@@ -2435,6 +2435,7 @@ dependencies = [
  "libloading 0.8.9",
  "midly",
  "mp3lame-encoder",
+ "quick-xml",
  "rustfft",
  "rustysynth",
  "serde",
