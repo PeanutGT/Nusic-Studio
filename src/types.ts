@@ -507,6 +507,47 @@ export type MixView = {
   missing: string[];
   preview: string;
 };
+/** H4 mix measurements (`mix_measure`): see `studio/mixhints.rs` for the definitions. */
+export type HintBand = { id: string; lo: number; hi: number };
+export type HintTrack = {
+  track: number;
+  lufs: number | null;
+  short_term_max: number | null;
+  peak_db: number;
+  relative_lu: number | null;
+  bands_db: (number | null)[];
+  bands_pct: number[];
+};
+export type HintOverlap = { band: number; a: number; b: number; a_db: number; b_db: number; a_pct: number; b_pct: number; gap_db: number; time_pct: number; flagged: boolean };
+export type HintTarget = { kind: "gap"; band: number; a: number; b: number } | { kind: "relative"; track: number } | { kind: "export_true_peak" };
+export type HintEdit = { kind: "eq"; track: number; eq: EqSettings } | { kind: "gain"; changes: { track: number; from_db: number; to_db: number }[] };
+export type HintCut = { track: number; stage: "low_cut" | "bell" | "low_shelf" | "high_shelf"; hz: number; db: number; preset: string | null };
+export type HintSuggestion = {
+  code: "band_overlap" | "track_quiet" | "track_loud" | "sum_peak";
+  target: HintTarget;
+  value: number;
+  threshold: number;
+  expect: "up" | "down";
+  overlap?: HintOverlap;
+  cut?: HintCut;
+  edit: HintEdit;
+};
+export type MixMeasure = {
+  rules: { active_db: number; overlap_min_time_pct: number; overlap_share_min_pct: number; overlap_gap_db: number; quiet_lu: number; loud_lu: number; sum_tp_max_db: number };
+  bands: HintBand[];
+  tracks: HintTrack[];
+  overlaps: HintOverlap[];
+  sum: { lufs: number | null; short_term_max: number | null; peak_db: number; bands_db: (number | null)[] };
+  export: {
+    mastered: boolean;
+    target_lufs: number | null;
+    ceiling_db: number | null;
+    stats: { style: string; gain_db: number; compression_db: number; limiting_db: number } | null;
+    measure: MasterMeasure;
+  };
+  suggestions: HintSuggestion[];
+  followed: number | null;
+};
 export type MixExport = { dir: string; files: string[]; stems: string[]; lufs: number | null; true_peak_db: number | null };
 
 export function errorText(e: unknown): string {

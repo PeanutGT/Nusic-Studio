@@ -93,6 +93,26 @@ pub fn integrated(a: &Audio) -> Result<Option<f64>, String> {
     Ok(m.loudness_global().ok().filter(|v| v.is_finite()).map(|v| round(v, 2)))
 }
 
+/// Integrated loudness and the loudest short-term (3 s window, every 100 ms) loudness, LUFS; no
+/// true peak, so cheap enough to run on every track of a mix (H4). `None` for silence, and the
+/// short-term maximum is `None` for audio shorter than 3 s.
+pub fn integrated_and_short_term_max(a: &Audio) -> Result<(Option<f64>, Option<f64>), String> {
+    use ebur128::{EbuR128, Mode};
+    let err = |e: ebur128::Error| format!("loudness meter: {e}");
+    let mut m = EbuR128::new(2, a.sr, Mode::I | Mode::S).map_err(err)?;
+    let step = (a.sr as usize / 10).max(1);
+    let mut st_max = f64::NEG_INFINITY;
+    for (i, chunk) in a.frames.chunks(step).enumerate() {
+        let flat: Vec<f32> = chunk.iter().flat_map(|f| *f).collect();
+        m.add_frames_f32(&flat).map_err(err)?;
+        if (i + 1) * step >= 3 * a.sr as usize && chunk.len() == step {
+            st_max = st_max.max(m.loudness_shortterm().map_err(err)?);
+        }
+    }
+    let fin = |v: f64| (v.is_finite() && v > -70.0).then(|| round(v, 2));
+    Ok((m.loudness_global().ok().and_then(fin), fin(st_max)))
+}
+
 /// EBU Tech 3342: gate short-term values at -70 LUFS and 20 LU below their power mean,
 /// LRA = 95th - 10th percentile.
 fn loudness_range(st: Vec<f64>) -> Option<f64> {

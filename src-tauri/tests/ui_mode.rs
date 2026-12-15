@@ -23,6 +23,7 @@ const DATA_COMMANDS: &[&str] = &[
     "midi_export",
     "midi_export_mix",
     "mix_export",
+    "mix_measure",
     "mix_render",
     "mix_save",
     "mix_save_version",

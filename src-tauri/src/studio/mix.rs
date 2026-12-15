@@ -318,7 +318,7 @@ fn midi_src<'a>(srcs: &'a Sources, ti: usize, t: &Track) -> Option<&'a Arc<Audio
     t.midi.as_ref().and(srcs.get(&midi_key(ti)))
 }
 
-fn sample_rate(m: &Mix, srcs: &Sources) -> Result<u32, String> {
+pub fn sample_rate(m: &Mix, srcs: &Sources) -> Result<u32, String> {
     let midi = m.tracks.iter().enumerate().filter_map(|(ti, t)| midi_src(srcs, ti, t)).filter(|a| !a.is_empty()).map(|a| a.sr);
     let mut rates = m.tracks.iter().flat_map(|t| &t.clips).filter_map(|c| srcs.get(&(c.take.clone(), c.variant))).map(|a| a.sr).chain(midi);
     let Some(sr) = rates.next() else { return Err("the mix has no clips to play".into()) };
@@ -424,14 +424,28 @@ pub fn render_sum(m: &Mix, srcs: &Sources) -> Result<Audio, String> {
 
 /// The mix as heard and exported: the sum, then the master when one is set.
 pub fn render_mix(m: &Mix, srcs: &Sources, cfg: &Value) -> Result<(Audio, Option<MasterStats>), String> {
-    let sum = render_sum(m, srcs)?;
+    let out = master_sum(m, render_sum(m, srcs)?, cfg)?;
+    Ok((out.audio, out.stats))
+}
+
+/// The sum after the mix's master: what the loudness step did and aimed for.
+pub struct Mastered {
+    pub audio: Audio,
+    pub stats: Option<MasterStats>,
+    /// Target LUFS and true-peak ceiling (dBTP); `None` without a master.
+    pub target_lufs: Option<f64>,
+    pub ceiling_db: Option<f64>,
+}
+
+/// Run the mix's master (when one is set) over `sum`; without one the sum comes back as it is.
+pub fn master_sum(m: &Mix, sum: Audio, cfg: &Value) -> Result<Mastered, String> {
     let loud = match &m.master {
         Some(ms) => ops::master_override(cfg, ms.loudness.as_ref(), ms.style.as_deref())?,
         None => None,
     };
-    let Some(loud) = loud else { return Ok((sum, None)) };
+    let Some(loud) = loud else { return Ok(Mastered { audio: sum, stats: None, target_lufs: None, ceiling_db: None }) };
     let p = ops::process(sum, &[], cfg, &json!({}), Some(&loud))?;
-    Ok((p.audio, p.ctx.master))
+    Ok(Mastered { audio: p.audio, stats: p.ctx.master, target_lufs: p.ctx.lufs_target, ceiling_db: p.ctx.tp_target })
 }
 
 // ---- views for the mixer screen ----

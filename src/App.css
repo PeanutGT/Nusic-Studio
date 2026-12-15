@@ -1905,3 +1905,17 @@ label.inline {
 .finesep .field input {
   min-width: 28rem;
 }
+
+/* H4 mix measurements and suggestions */
+.hints .hint-list {
+  list-style: none;
+  padding: 0;
+  margin: 0.25rem 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.hints .hint-list li .row {
+  justify-content: space-between;
+  gap: 0.5rem;
+}
